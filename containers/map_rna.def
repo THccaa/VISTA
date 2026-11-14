@@ -1,0 +1,22 @@
+Bootstrap: docker
+From: mambaorg/micromamba:2.10.0-ubuntu24.04
+
+%labels
+    Maintainer illumina_variant_nextflow
+    Purpose map_rna
+
+%post
+    set -eu
+    export MAMBA_ROOT_PREFIX=/opt/conda
+    micromamba install -y -n base --strict-channel-priority -c conda-forge -c bioconda \
+        star=2.7.11b \
+        samtools=1.24
+    micromamba clean --all --yes
+
+%environment
+    export PATH="/opt/conda/bin:$PATH"
+    export LC_ALL=C.UTF-8
+
+%test
+    export PATH="/opt/conda/bin:$PATH"
+    command -v STAR && command -v samtools

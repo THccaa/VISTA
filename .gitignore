@@ -1,0 +1,5 @@
+# Pipeline installation: no analysis outputs belong here.
+containers/*.sif
+containers/cache/
+*.class
+*.jar

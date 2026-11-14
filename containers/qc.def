@@ -1,0 +1,24 @@
+Bootstrap: docker
+From: mambaorg/micromamba:2.10.0-ubuntu24.04
+
+%labels
+    Maintainer illumina_variant_nextflow
+    Purpose qc
+
+%post
+    set -eu
+    export MAMBA_ROOT_PREFIX=/opt/conda
+    micromamba install -y -n base --strict-channel-priority -c conda-forge -c bioconda \
+        fastp=1.4.0 \
+        fastqc=0.13.0 \
+        multiqc=1.35 \
+        python=3.12
+    micromamba clean --all --yes
+
+%environment
+    export PATH="/opt/conda/bin:$PATH"
+    export LC_ALL=C.UTF-8
+
+%test
+    export PATH="/opt/conda/bin:$PATH"
+    command -v fastp && command -v fastqc && command -v multiqc

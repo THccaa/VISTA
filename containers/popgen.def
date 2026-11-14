@@ -1,0 +1,43 @@
+Bootstrap: docker
+From: mambaorg/micromamba:2.10.0-ubuntu24.04
+
+%labels
+    Maintainer illumina_variant_nextflow
+    Purpose popgen
+
+%post
+    set -eu
+    export MAMBA_ROOT_PREFIX=/opt/conda
+    micromamba install -y -n base --strict-channel-priority -c conda-forge -c bioconda \
+        r-base=4.5 \
+        r-data.table \
+        r-ggplot2 \
+        r-vcfr \
+        r-ape \
+        r-remotes \
+        r-plotly \
+        r-rmarkdown \
+        r-htmlwidgets \
+        pandoc \
+        bioconductor-lea \
+        plink2 \
+        bcftools \
+        iqtree=2.4.0 \
+        poplddecay \
+        vcftools \
+        make \
+        gcc_linux-64 \
+        gxx_linux-64
+    export PATH=/opt/conda/bin:$PATH
+    Rscript -e 'remotes::install_github("simjoly/pofadinr", upgrade="never", dependencies=FALSE)'
+    micromamba clean --all --yes
+
+%environment
+    export PATH="/opt/conda/bin:$PATH"
+    export LC_ALL=C.UTF-8
+
+%test
+    export PATH="/opt/conda/bin:$PATH"
+    command -v plink2 && command -v bcftools && command -v iqtree2
+    command -v vcftools && command -v PopLDdecay
+    Rscript -e 'library(data.table);library(ggplot2);library(LEA);library(vcfR);library(ape);library(pofadinr)'

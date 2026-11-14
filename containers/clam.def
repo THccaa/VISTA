@@ -1,0 +1,29 @@
+Bootstrap: docker
+From: mambaorg/micromamba:2.10.0-ubuntu24.04
+
+%labels
+    Maintainer illumina_variant_nextflow
+    Purpose clam
+
+%post
+    set -eu
+    export MAMBA_ROOT_PREFIX=/opt/conda
+    micromamba install -y -n base --strict-channel-priority -c conda-forge -c bioconda \
+        clam=1.1.4 \
+        mosdepth=0.3.14 \
+        samtools
+    micromamba clean --all --yes
+
+%environment
+    export PATH="/opt/conda/bin:$PATH"
+    export LC_ALL=C.UTF-8
+
+%test
+    export PATH="/opt/conda/bin:$PATH"
+    command -v clam && command -v mosdepth
+    clam loci --help >/dev/null
+    clam stat --help >/dev/null
+    mosdepth --help 2>&1 | grep -q -- '--d4' || {
+      echo 'ERROR: this mosdepth executable was built without D4 support' >&2
+      exit 1
+    }

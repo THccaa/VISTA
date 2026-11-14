@@ -1,0 +1,22 @@
+Bootstrap: docker
+From: mambaorg/micromamba:2.10.0-ubuntu24.04
+
+%labels
+    Maintainer illumina_variant_nextflow
+    Purpose map_dna
+
+%post
+    set -eu
+    export MAMBA_ROOT_PREFIX=/opt/conda
+    micromamba install -y -n base --strict-channel-priority -c conda-forge -c bioconda \
+        bwa-mem2=2.2.1 \
+        samtools=1.25
+    micromamba clean --all --yes
+
+%environment
+    export PATH="/opt/conda/bin:$PATH"
+    export LC_ALL=C.UTF-8
+
+%test
+    export PATH="/opt/conda/bin:$PATH"
+    command -v bwa-mem2 && command -v samtools

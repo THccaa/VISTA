@@ -1,0 +1,29 @@
+
+Bootstrap: docker
+From: mambaorg/micromamba:2.10.0-ubuntu24.04
+
+%labels
+    Maintainer illumina_variant_nextflow
+    Purpose r_qc
+
+%post
+    set -eu
+    export MAMBA_ROOT_PREFIX=/opt/conda
+    micromamba install -y -n base --strict-channel-priority -c conda-forge -c bioconda \
+        r-base=4.5 \
+        r-data.table \
+        r-ggplot2 \
+        r-jsonlite \
+        r-plotly \
+        r-rmarkdown \
+        r-htmlwidgets \
+        pandoc
+    micromamba clean --all --yes
+
+%environment
+    export PATH="/opt/conda/bin:$PATH"
+    export LC_ALL=C.UTF-8
+
+%test
+    export PATH="/opt/conda/bin:$PATH"
+    Rscript -e 'library(data.table); library(ggplot2); library(jsonlite); library(plotly); library(rmarkdown); library(htmlwidgets)'

@@ -1,0 +1,4 @@
+sample,fastq_1,fastq_2,population,region,cytotype
+Acc1,reads_raw/Acc1.1.fq.gz,reads_raw/Acc1.2.fq.gz,PopA,Europe,4n
+Acc2,reads_raw/Acc2.1.fq.gz,reads_raw/Acc2.2.fq.gz,PopA,Europe,4n
+Acc3,reads_raw/Acc3.1.fq.gz,reads_raw/Acc3.2.fq.gz,PopB,Asia,4n
