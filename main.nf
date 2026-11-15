@@ -3,9 +3,9 @@ nextflow.enable.dsl = 2
 
 /*
  * Generic paired-end Illumina workflow:
- * FastQC (raw) + fastp -> BWA-MEM2 or STAR -> sorted BAM -> sample QC
- * -> joint bcftools calling by chromosome + one contig group
- * -> concatenate, normalize, mask/filter -> VCF + MultiQC + R QC.
+ * FastQC + fastp -> BWA-MEM2 / STAR -> sorted BAM + read/mapping QC.
+ * RNA additionally produces STAR gene counts and merged matrices.
+ * Optional: joint bcftools calling -> filtering -> LD pruning -> population genomics.
  *
  * Assumptions: one paired FASTQ set per distinct sample, one reference per run.
  * Reference FASTA and its .fai (and mapper index) exist on the shared filesystem.
@@ -76,19 +76,24 @@ process MAP_RNA {
     tag "$sample"
     publishDir "${params.outdir}/reads_mapped", mode: 'copy', pattern: '*.bam*'
     publishDir "${params.outdir}/QC/mapping", mode: 'copy', pattern: '*.Log.final.out'
+    publishDir "${params.outdir}/expression/star_counts", mode: 'copy', pattern: '*.ReadsPerGene.out.tab'
 
     input:
     tuple val(sample), path(r1), path(r2)
+    path annotation_file  // GTF if provided, otherwise an index annotation marker
 
     output:
     tuple val(sample), path("${sample}.bam"), path("${sample}.bam.csi"), emit: bam
     tuple val(sample), path("${sample}.Log.final.out"), emit: starqc
+    tuple val(sample), path("${sample}.ReadsPerGene.out.tab"), emit: counts
 
     script:
+    def gtf_option = params.gtf ? "--sjdbGTFfile '${annotation_file}'" : ''
     """
     ${params.star_bin} --genomeDir '${params.star_index}' \\
         --readFilesIn '${r1}' '${r2}' --readFilesCommand zcat \\
         --runThreadN ${task.cpus} --outSAMtype BAM Unsorted \\
+        --quantMode GeneCounts ${gtf_option} \\
         --outSAMmapqUnique 60 \\
         --outSAMattrRGline ID:${sample} SM:${sample} PL:ILLUMINA \\
         --outFileNamePrefix ${sample}.
@@ -96,6 +101,24 @@ process MAP_RNA {
     ${params.samtools_bin} sort -@ ${task.cpus} -m 1G -o ${sample}.bam -
     ${params.samtools_bin} index -c ${sample}.bam
     rm ${sample}.Aligned.out.bam
+    """
+}
+
+// Combine STAR's per-sample GeneCounts into matrices for each strandedness.
+// This runs independently of variant calling.
+process STAR_COUNT_MATRIX {
+    publishDir "${params.outdir}/expression", mode: 'copy'
+
+    input:
+    path count_files
+    path merge_script
+
+    output:
+    path('gene_counts_*.tsv'), emit: tables
+
+    script:
+    """
+    ${params.rscript_bin} '${merge_script}' .
     """
 }
 
@@ -573,13 +596,26 @@ workflow {
     if (!(requested - allowed).isEmpty()) error "Unknown analyses: ${(requested - allowed).join(', ')}"
     def needs_clam = !(['pi','fst','dxy','het'].toSet().intersect(requested).isEmpty())
     def run_reads = !params.vcf
+    // If unspecified, use variants for DNA only. CLI accepts --call_variants true/false.
+    def variant_option = params.call_variants == null ? null : params.call_variants.toString().toLowerCase()
+    if (variant_option != null && !(variant_option in ['true', 'false']))
+        error '--call_variants must be true or false'
+    def do_calling = run_reads && (variant_option == null ? params.mode == 'dna' : variant_option == 'true')
+    def has_vcf = !run_reads || do_calling
 
     if (run_reads && !(params.mode in ['dna', 'rna'])) error '--mode must be dna or rna'
     if (run_reads && !params.reference) error 'Specify --reference /absolute/path/ref.fasta.gz'
     if (run_reads && !file(params.reference).exists()) error "Reference not found: ${params.reference}"
     if (run_reads && !file("${params.reference}.fai").exists()) error "Missing FASTA index: ${params.reference}.fai"
-    if (run_reads && params.mode == 'rna' && (!params.star_index || !file(params.star_index).exists()))
-        error 'RNA mode requires --star_index pointing to the STAR genome index'
+    if (run_reads && params.mode == 'rna') {
+        if (!params.star_index || !file(params.star_index).exists())
+            error 'RNA mode requires --star_index pointing to the STAR genome index'
+        if (params.gtf && !file(params.gtf).exists()) error "GTF annotation not found: ${params.gtf}"
+        if (!params.gtf && !file("${params.star_index}/geneInfo.tab").exists())
+            error 'STAR GeneCounts requires gene annotation: supply --gtf /path/annotation.gtf or a STAR index built with a GTF (geneInfo.tab)'
+    }
+    if (!has_vcf && requested.any { it != 'basic' })
+        error "Requested SNP analyses (${(requested - ['basic']).join(', ')}) require a VCF. Set --call_variants true or provide --vcf."
 
     def meta = file(params.metadata, checkIfExists: true)
     def meta_ch = channel.value(meta)
@@ -603,9 +639,13 @@ workflow {
             bams_ch = MAP_DNA.out.bam
             star_reports_ch = channel.empty()
         } else {
-            MAP_RNA(FASTP.out.reads)
+            // Stage the GTF as a tracked input (or an index annotation marker).
+            def annotation_path = params.gtf ?: "${params.star_index}/geneInfo.tab"
+            MAP_RNA(FASTP.out.reads, channel.value(file(annotation_path, checkIfExists: true)))
             bams_ch = MAP_RNA.out.bam
             star_reports_ch = MAP_RNA.out.starqc.map { sample, log -> log }
+            STAR_COUNT_MATRIX(MAP_RNA.out.counts.map { sample, counts -> counts }.collect(),
+                channel.value(file("${projectDir}/scripts/star_count_matrix.R")))
         }
         MAPPING_QC(bams_ch)
         fastp_json_ch = FASTP.out.qc.map { sample, json, html -> json }
@@ -616,14 +656,16 @@ workflow {
             .mix(star_reports_ch)
         MULTIQC(multiqc_inputs_ch.collect())
 
-        MAKE_REGIONS(channel.value(file("${params.reference}.fai", checkIfExists: true)))
-        def region_ch = MAKE_REGIONS.out.region_files.flatten().map { f -> tuple(f.baseName, f) }
-        def all_bams_ch = bams_ch.map { sample, bam, csi -> [bam, csi] }.collect().map { it.flatten() }
-        CALL_REGION(region_ch, all_bams_ch)
-        def region_bcfs_ch = CALL_REGION.out.calls.map { region, bcf, csi -> [bcf, csi] }.collect().map { it.flatten() }
-        CONCAT_REGIONS(region_bcfs_ch)
-        FILTER_VARIANTS(CONCAT_REGIONS.out.raw)
-        filtered_ch = FILTER_VARIANTS.out.vcf
+        if (do_calling) {
+            MAKE_REGIONS(channel.value(file("${params.reference}.fai", checkIfExists: true)))
+            def region_ch = MAKE_REGIONS.out.region_files.flatten().map { f -> tuple(f.baseName, f) }
+            def all_bams_ch = bams_ch.map { sample, bam, csi -> [bam, csi] }.collect().map { it.flatten() }
+            CALL_REGION(region_ch, all_bams_ch)
+            def region_bcfs_ch = CALL_REGION.out.calls.map { region, bcf, csi -> [bcf, csi] }.collect().map { it.flatten() }
+            CONCAT_REGIONS(region_bcfs_ch)
+            FILTER_VARIANTS(CONCAT_REGIONS.out.raw)
+            filtered_ch = FILTER_VARIANTS.out.vcf
+        }
     } else {
         if (!file(params.vcf).exists()) error "VCF not found: ${params.vcf}"
         def ix = file("${params.vcf}.csi").exists() ? "${params.vcf}.csi" : "${params.vcf}.tbi"
@@ -639,55 +681,62 @@ workflow {
         }
     }
 
-    LD_PRUNE(filtered_ch)
-    VARIANT_QC(filtered_ch, LD_PRUNE.out.vcf, channel.value(file("${projectDir}/scripts/variant_qc.sh")))
+    if (has_vcf) {
+        LD_PRUNE(filtered_ch)
+        VARIANT_QC(filtered_ch, LD_PRUNE.out.vcf, channel.value(file("${projectDir}/scripts/variant_qc.sh")))
+    }
     if (run_reads) {
-        R_QC_REPORT(fastp_json_ch.collect(), map_qc_files_ch.collect(), VARIANT_QC.out.tables,
+        // A harmless marker file fulfils the QC process's path input when
+        // variant calling is disabled; the R report then produces read/mapping QC only.
+        def variant_qc_inputs_ch = has_vcf ? VARIANT_QC.out.tables : channel.value(file("${projectDir}/scripts/no_variants.txt"))
+        R_QC_REPORT(fastp_json_ch.collect(), map_qc_files_ch.collect(), variant_qc_inputs_ch,
             channel.value(file("${projectDir}/scripts/qc_report.R")))
     }
 
-    // Population assignments are needed for clam and sNMF plots and FIS.
-    if (needs_clam || 'snmf' in requested || 'pca' in requested || 'pcoa' in requested || 'fis' in requested) {
-        POPGEN_METADATA(meta_ch, channel.value(file("${projectDir}/scripts/metadata_population.R")),
-            (['fst','dxy','fis'].any { it in requested }).toString())
-    }
-    if ('pca' in requested) {
-        PCA(LD_PRUNE.out.vcf, meta_ch, channel.value(file("${projectDir}/scripts/pca_plot.R")))
-    }
-    if ('pcoa' in requested) {
-        PCOA(LD_PRUNE.out.vcf, meta_ch, channel.value(file("${projectDir}/scripts/pcoa.R")))
-    }
-    if ('tree' in requested) {
-        TREE(LD_PRUNE.out.vcf, channel.value(file("${projectDir}/scripts/vcf_to_fasta.R")))
-    }
-    if ('snmf' in requested || ('impute' in requested && params.impute_dataset == 'pruned')) {
-        GENO_PREP(LD_PRUNE.out.vcf, channel.value(file("${projectDir}/scripts/ped_to_geno.R")))
-        SNMF_ALPHA(GENO_PREP.out.geno, channel.value(file("${projectDir}/scripts/snmf_alpha.R")))
-        if ('snmf' in requested) {
-            SNMF_FINAL(GENO_PREP.out.geno, SNMF_ALPHA.out.alpha, meta_ch,
-                channel.value(file("${projectDir}/scripts/snmf_final.R")))
+    if (has_vcf) {
+        // Population assignments are needed for clam, sNMF plots and FIS.
+        if (needs_clam || 'snmf' in requested || 'pca' in requested || 'pcoa' in requested || 'fis' in requested) {
+            POPGEN_METADATA(meta_ch, channel.value(file("${projectDir}/scripts/metadata_population.R")),
+                (['fst','dxy','fis'].any { it in requested }).toString())
         }
-    }
-    if ('impute' in requested) {
-        if (!(params.impute_dataset in ['full', 'pruned'])) error '--impute_dataset must be full or pruned'
-        if (params.impute_dataset == 'pruned') {
-            IMPUTE(GENO_PREP.out.geno, SNMF_ALPHA.out.alpha,
-                channel.value(file("${projectDir}/scripts/snmf_impute.R")))
-        } else {
-            GENO_PREP_FULL(filtered_ch, channel.value(file("${projectDir}/scripts/ped_to_geno.R")))
-            SNMF_ALPHA_FULL(GENO_PREP_FULL.out.geno, channel.value(file("${projectDir}/scripts/snmf_alpha.R")))
-            IMPUTE(GENO_PREP_FULL.out.geno, SNMF_ALPHA_FULL.out.alpha,
-                channel.value(file("${projectDir}/scripts/snmf_impute.R")))
+        if ('pca' in requested) {
+            PCA(LD_PRUNE.out.vcf, meta_ch, channel.value(file("${projectDir}/scripts/pca_plot.R")))
         }
+        if ('pcoa' in requested) {
+            PCOA(LD_PRUNE.out.vcf, meta_ch, channel.value(file("${projectDir}/scripts/pcoa.R")))
+        }
+        if ('tree' in requested) {
+            TREE(LD_PRUNE.out.vcf, channel.value(file("${projectDir}/scripts/vcf_to_fasta.R")))
+        }
+        if ('snmf' in requested || ('impute' in requested && params.impute_dataset == 'pruned')) {
+            GENO_PREP(LD_PRUNE.out.vcf, channel.value(file("${projectDir}/scripts/ped_to_geno.R")))
+            SNMF_ALPHA(GENO_PREP.out.geno, channel.value(file("${projectDir}/scripts/snmf_alpha.R")))
+            if ('snmf' in requested) {
+                SNMF_FINAL(GENO_PREP.out.geno, SNMF_ALPHA.out.alpha, meta_ch,
+                    channel.value(file("${projectDir}/scripts/snmf_final.R")))
+            }
+        }
+        if ('impute' in requested) {
+            if (!(params.impute_dataset in ['full', 'pruned'])) error '--impute_dataset must be full or pruned'
+            if (params.impute_dataset == 'pruned') {
+                IMPUTE(GENO_PREP.out.geno, SNMF_ALPHA.out.alpha,
+                    channel.value(file("${projectDir}/scripts/snmf_impute.R")))
+            } else {
+                GENO_PREP_FULL(filtered_ch, channel.value(file("${projectDir}/scripts/ped_to_geno.R")))
+                SNMF_ALPHA_FULL(GENO_PREP_FULL.out.geno, channel.value(file("${projectDir}/scripts/snmf_alpha.R")))
+                IMPUTE(GENO_PREP_FULL.out.geno, SNMF_ALPHA_FULL.out.alpha,
+                    channel.value(file("${projectDir}/scripts/snmf_impute.R")))
+            }
+        }
+        if (needs_clam) {
+            MOSDEPTH_D4(bams_ch)
+            def depth_files_ch = MOSDEPTH_D4.out.depth.map { sample, d4 -> d4 }.collect()
+            CLAM_LOCI(depth_files_ch, POPGEN_METADATA.out.samples)
+            CLAM_STATS(filtered_ch, CLAM_LOCI.out.loci, POPGEN_METADATA.out.samples)
+        }
+        if ('fis' in requested) FIS(filtered_ch, POPGEN_METADATA.out.samples,
+            channel.value(file("${projectDir}/scripts/fis.sh")))
+        if ('ld_decay' in requested) LD_DECAY(filtered_ch)
+        if ('tajima' in requested) TAJIMA(filtered_ch)
     }
-    if (needs_clam) {
-        MOSDEPTH_D4(bams_ch)
-        def depth_files_ch = MOSDEPTH_D4.out.depth.map { sample, d4 -> d4 }.collect()
-        CLAM_LOCI(depth_files_ch, POPGEN_METADATA.out.samples)
-        CLAM_STATS(filtered_ch, CLAM_LOCI.out.loci, POPGEN_METADATA.out.samples)
-    }
-    if ('fis' in requested) FIS(filtered_ch, POPGEN_METADATA.out.samples,
-        channel.value(file("${projectDir}/scripts/fis.sh")))
-    if ('ld_decay' in requested) LD_DECAY(filtered_ch)
-    if ('tajima' in requested) TAJIMA(filtered_ch)
 }
