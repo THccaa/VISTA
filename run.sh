@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
+set -eo pipefail
 
 module load Java/20.0.2
 source "/gpfs/project/projects/PlantGen/timo/software/miniforge3/etc/profile.d/conda.sh"
 conda activate apptainer
-
-set -euo pipefail
 export NXF_DISABLE_CHECK_LATEST=true
 
 # Invoke this file from the ANALYSIS directory, not the pipeline directory.
