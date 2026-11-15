@@ -673,10 +673,10 @@ workflow {
         if (needs_clam) {
             if (!params.bam_dir) error 'clam in --vcf mode requires --bam_dir (sample.bam + sample.bam.csi)'
             bams_ch = channel.fromPath(params.metadata, checkIfExists: true).splitCsv(header: true).map { row ->
-                def sample = (row.sample ?: '').trim()
-                def bam = "${params.bam_dir}/${sample}.bam"
-                def ix = file("${bam}.csi").exists() ? "${bam}.csi" : "${bam}.bai"
-                tuple(sample, file(bam, checkIfExists: true), file(ix, checkIfExists: true))
+            def sample = (row.sample ?: '').trim()
+            def bam = "${params.bam_dir}/${sample}.bam"
+            def bam_index = file("${bam}.csi").exists() ? "${bam}.csi" : "${bam}.bai"
+            tuple(sample, file(bam, checkIfExists: true), file(bam_index, checkIfExists: true))
             }
         }
     }
