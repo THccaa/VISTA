@@ -235,8 +235,10 @@ process CONCAT_REGIONS {
     """
 }
 
+
 process FILTER_VARIANTS {
     publishDir "${params.outdir}/variants", mode: 'copy', pattern: 'calls.filtered.vcf.gz*'
+    publishDir "${params.outdir}/variants", mode: 'copy', pattern: 'calls.norm.bcf*'
     publishDir "${params.outdir}/QC/variants", mode: 'copy', pattern: '*.stats.txt'
 
     input:
@@ -244,20 +246,29 @@ process FILTER_VARIANTS {
 
     output:
     tuple path('calls.filtered.vcf.gz'), path('calls.filtered.vcf.gz.csi'), emit: vcf
+    tuple path('calls.norm.bcf'), path('calls.norm.bcf.csi'), emit: normalized
     path('calls.filtered.stats.txt'), emit: stats
 
     script:
     """
+    # Normalize variants and retain the complete unfiltered dataset
     ${params.bcftools_bin} norm -f '${params.reference}' --check-ref e \\
         -Ob -o calls.norm.bcf '${raw_bcf}'
+    ${params.bcftools_bin} index --csi calls.norm.bcf
+
+    # Mask low-quality genotypes
     ${params.bcftools_bin} +setGT calls.norm.bcf -Ob -o calls.gtmasked.bcf -- \\
-        -t q -n . -i 'FMT/DP<${params.min_dp} || FMT/GQ<${params.min_gq} || (GT="het" && (FMT/AD[:0]<${params.min_het_ad} || FMT/AD[:1]<${params.min_het_ad}))'
+        -t q -n . -i 'FMT/DP<${params.min_dp} | FMT/GQ<${params.min_gq} | (GT="het" & (FMT/AD[:0]<${params.min_het_ad} | FMT/AD[:1]<${params.min_het_ad}))'
+
+    # Retain high-quality, biallelic SNPs
     ${params.bcftools_bin} view -i 'QUAL>=${params.min_site_qual} && GT="alt"' \\
         --min-alleles 2 --max-alleles 2 --types snps \\
         -Oz -o calls.filtered.vcf.gz calls.gtmasked.bcf
+
     ${params.bcftools_bin} index --csi calls.filtered.vcf.gz
     ${params.bcftools_bin} stats calls.filtered.vcf.gz > calls.filtered.stats.txt
-    rm calls.norm.bcf calls.gtmasked.bcf
+
+    rm calls.gtmasked.bcf
     """
 }
 
