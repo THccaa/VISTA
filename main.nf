@@ -214,7 +214,7 @@ process CALL_REGION {
         --max-depth ${params.max_depth} \\
         --skip-any-set UNMAP,SECONDARY,QCFAIL,DUP,SUPPLEMENTARY \\
         --annotate FORMAT/DP,FORMAT/AD --threads ${task.cpus} -Ou | \\
-    ${params.bcftools_bin} call -m -v --ploidy 2 \\
+    ${params.bcftools_bin} call -m -v --ploidy 2 ${params.independent_calling ? '--group-samples -' : ''} \\
         --annotate GQ --threads ${task.cpus} -Ob -o ${region}.bcf
     ${params.bcftools_bin} index --csi ${region}.bcf
     """
