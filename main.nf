@@ -500,21 +500,27 @@ process IMPUTE {
     """
 }
 
+
 process TREE {
     publishDir "${params.outdir}/population_genomics/phylogeny", mode: 'copy'
+
     input:
     tuple path(vcf), path(idx)
     path conversion_script
+
     output:
     path('tree.*'), emit: outputs
     path('tree_alignment.fasta'), emit: alignment
+
     script:
     """
-    Rscript '${conversion_script}' '${vcf}' tree_alignment.fasta ${params.tree_max_sites} ${params.seed}
+    Rscript '${conversion_script}' '${vcf}' tree_alignment.fasta
+
     iqtree2 -s tree_alignment.fasta -m GTR+ASC -B ${params.tree_bootstrap} \\
         -T ${task.cpus} --seed ${params.seed} --prefix tree
     """
 }
+
 
 process MOSDEPTH_D4 {
     tag "$sample"
