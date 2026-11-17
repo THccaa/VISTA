@@ -13,7 +13,7 @@ nextflow.enable.dsl = 2
 
 process FASTQC_RAW {
     tag "$sample"
-    publishDir "${params.outdir}/QC/fastqc_raw", mode: 'copy'
+    publishDir "${params.outdir}/QC/fastqc_raw", mode: 'copy', overwrite: true
 
     input:
     tuple val(sample), path(r1), path(r2)
@@ -31,8 +31,8 @@ process FASTQC_RAW {
 
 process FASTP {
     tag "$sample"
-    publishDir "${params.outdir}/reads_filtered", mode: 'copy', pattern: '*.trimmed.fastq.gz'
-    publishDir "${params.outdir}/QC/fastp", mode: 'copy', pattern: '*.fastp.*'
+    publishDir "${params.outdir}/reads_filtered", mode: 'copy', overwrite: true, pattern: '*.trimmed.fastq.gz'
+    publishDir "${params.outdir}/QC/fastp", mode: 'copy', overwrite: true, pattern: '*.fastp.*'
 
     input:
     tuple val(sample), path(r1, name: 'R1.fastq.gz'), path(r2, name: 'R2.fastq.gz')
@@ -53,7 +53,7 @@ process FASTP {
 
 process MAP_DNA {
     tag "$sample"
-    publishDir "${params.outdir}/reads_mapped", mode: 'copy'
+    publishDir "${params.outdir}/reads_mapped", mode: 'copy', overwrite: true
 
     input:
     tuple val(sample), path(r1), path(r2)
@@ -74,9 +74,9 @@ process MAP_DNA {
 
 process MAP_RNA {
     tag "$sample"
-    publishDir "${params.outdir}/reads_mapped", mode: 'copy', pattern: '*.bam*'
-    publishDir "${params.outdir}/QC/mapping", mode: 'copy', pattern: '*.Log.final.out'
-    publishDir "${params.outdir}/expression/star_counts", mode: 'copy', pattern: '*.ReadsPerGene.out.tab'
+    publishDir "${params.outdir}/reads_mapped", mode: 'copy', overwrite: true, pattern: '*.bam*'
+    publishDir "${params.outdir}/QC/mapping", mode: 'copy', overwrite: true, pattern: '*.Log.final.out'
+    publishDir "${params.outdir}/expression/star_counts", mode: 'copy', overwrite: true, pattern: '*.ReadsPerGene.out.tab'
 
     input:
     tuple val(sample), path(r1), path(r2)
@@ -107,7 +107,7 @@ process MAP_RNA {
 // Combine STAR's per-sample GeneCounts into matrices for each strandedness.
 // This runs independently of variant calling.
 process STAR_COUNT_MATRIX {
-    publishDir "${params.outdir}/expression", mode: 'copy'
+    publishDir "${params.outdir}/expression", mode: 'copy', overwrite: true
 
     input:
     path count_files
@@ -124,7 +124,7 @@ process STAR_COUNT_MATRIX {
 
 process MAPPING_QC {
     tag "$sample"
-    publishDir "${params.outdir}/QC/mapping", mode: 'copy'
+    publishDir "${params.outdir}/QC/mapping", mode: 'copy', overwrite: true
 
     input:
     tuple val(sample), path(bam), path(csi)
@@ -157,7 +157,7 @@ process MAPPING_QC {
 }
 
 process MAKE_REGIONS {
-    publishDir "${params.outdir}/QC/reference", mode: 'copy', pattern: 'regions.tsv'
+    publishDir "${params.outdir}/QC/reference", mode: 'copy', overwrite: true, pattern: 'regions.tsv'
 
     input:
     path fai
@@ -237,9 +237,9 @@ process CONCAT_REGIONS {
 
 
 process FILTER_VARIANTS {
-    publishDir "${params.outdir}/variants", mode: 'copy', pattern: 'calls.filtered.vcf.gz*'
-    publishDir "${params.outdir}/variants", mode: 'copy', pattern: 'calls.norm.bcf*'
-    publishDir "${params.outdir}/QC/variants", mode: 'copy', pattern: '*.stats.txt'
+    publishDir "${params.outdir}/variants", mode: 'copy', overwrite: true, pattern: 'calls.filtered.vcf.gz*'
+    publishDir "${params.outdir}/variants", mode: 'copy', overwrite: true, pattern: 'calls.norm.bcf*'
+    publishDir "${params.outdir}/QC/variants", mode: 'copy', overwrite: true, pattern: '*.stats.txt'
 
     input:
     tuple path(raw_bcf), path(raw_index)
@@ -273,7 +273,7 @@ process FILTER_VARIANTS {
 }
 
 process R_QC_REPORT {
-    publishDir "${params.outdir}/QC/summary", mode: 'copy'
+    publishDir "${params.outdir}/QC/summary", mode: 'copy', overwrite: true
 
     input:
     path fastp_jsons
@@ -293,7 +293,7 @@ process R_QC_REPORT {
 }
 
 process MULTIQC {
-    publishDir "${params.outdir}/QC/multiqc", mode: 'copy'
+    publishDir "${params.outdir}/QC/multiqc", mode: 'copy', overwrite: true
 
     input:
     path qc_reports
@@ -311,8 +311,8 @@ process MULTIQC {
 
 // Shared SNP preparation (default, on full filtered SNP set).
 process LD_PRUNE {
-    publishDir "${params.outdir}/variants/ld_pruned", mode: 'copy', pattern: 'calls.LDpruned.vcf.gz*'
-    publishDir "${params.outdir}/QC/variants", mode: 'copy', pattern: 'ld_prune.*'
+    publishDir "${params.outdir}/variants/ld_pruned", mode: 'copy', overwrite: true, pattern: 'calls.LDpruned.vcf.gz*'
+    publishDir "${params.outdir}/QC/variants", mode: 'copy', overwrite: true, pattern: 'ld_prune.*'
 
     input:
     tuple path(vcf), path(vcf_idx)
@@ -339,7 +339,7 @@ process LD_PRUNE {
 }
 
 process VARIANT_QC {
-    publishDir "${params.outdir}/QC/variants", mode: 'copy'
+    publishDir "${params.outdir}/QC/variants", mode: 'copy', overwrite: true
 
     input:
     tuple path(full), path(full_idx)
@@ -371,7 +371,7 @@ process POPGEN_METADATA {
 }
 
 process PCA {
-    publishDir "${params.outdir}/population_genomics/pca", mode: 'copy'
+    publishDir "${params.outdir}/population_genomics/pca", mode: 'copy', overwrite: true
     input:
     tuple path(vcf), path(idx)
     path metadata
@@ -392,7 +392,7 @@ process PCA {
 }
 
 process PCOA {
-    publishDir "${params.outdir}/population_genomics/pcoa", mode: 'copy'
+    publishDir "${params.outdir}/population_genomics/pcoa", mode: 'copy', overwrite: true
     input:
     tuple path(vcf), path(idx)
     path metadata
@@ -413,10 +413,7 @@ process GENO_PREP {
     tuple path('genotypes.geno'), path('sample_order.tsv'), emit: geno
     script:
     """
-    plink2 --vcf '${vcf}' --double-id --allow-extra-chr \\
-        --set-all-var-ids '@:#:\$r:\$a' --new-id-max-allele-len 200 truncate \\
-        --export ped --out genotypes
-    Rscript '${script_file}' genotypes.ped genotypes.geno sample_order.tsv
+    bash '${script_file}' '${vcf}' genotypes.geno sample_order.tsv
     """
 }
 
@@ -428,16 +425,13 @@ process GENO_PREP_FULL {
     tuple path('genotypes.geno'), path('sample_order.tsv'), emit: geno
     script:
     """
-    plink2 --vcf '${vcf}' --double-id --allow-extra-chr \\
-        --set-all-var-ids '@:#:\$r:\$a' --new-id-max-allele-len 200 truncate \\
-        --export ped --out genotypes
-    Rscript '${script_file}' genotypes.ped genotypes.geno sample_order.tsv
+    bash '${script_file}' '${vcf}' genotypes.geno sample_order.tsv
     """
 }
 
 
 process SNMF_ALPHA {
-    publishDir "${params.outdir}/population_genomics/snmf", mode: 'copy', pattern: 'alpha_*'
+    publishDir "${params.outdir}/population_genomics/snmf", mode: 'copy', overwrite: true, pattern: 'alpha_*'
     input:
     tuple path(geno), path(sample_order)
     path script_file
@@ -453,7 +447,7 @@ process SNMF_ALPHA {
 }
 
 process SNMF_ALPHA_FULL {
-    publishDir "${params.outdir}/population_genomics/imputation", mode: 'copy', pattern: 'alpha_*'
+    publishDir "${params.outdir}/population_genomics/imputation", mode: 'copy', overwrite: true, pattern: 'alpha_*'
     input:
     tuple path(geno), path(sample_order)
     path script_file
@@ -470,7 +464,7 @@ process SNMF_ALPHA_FULL {
 
 
 process SNMF_FINAL {
-    publishDir "${params.outdir}/population_genomics/snmf", mode: 'copy'
+    publishDir "${params.outdir}/population_genomics/snmf", mode: 'copy', overwrite: true
     input:
     tuple path(geno), path(sample_order)
     path(alpha_file)
@@ -486,7 +480,7 @@ process SNMF_FINAL {
 }
 
 process IMPUTE {
-    publishDir "${params.outdir}/population_genomics/imputation", mode: 'copy'
+    publishDir "${params.outdir}/population_genomics/imputation", mode: 'copy', overwrite: true
     input:
     tuple path(geno), path(sample_order)
     path alpha_file
@@ -502,7 +496,7 @@ process IMPUTE {
 
 
 process TREE {
-    publishDir "${params.outdir}/population_genomics/phylogeny", mode: 'copy'
+    publishDir "${params.outdir}/population_genomics/phylogeny", mode: 'copy', overwrite: true
 
     input:
     tuple path(vcf), path(idx)
@@ -524,7 +518,7 @@ process TREE {
 
 process MOSDEPTH_D4 {
     tag "$sample"
-    publishDir "${params.outdir}/population_genomics/clam/depth", mode: 'copy', pattern: '*.d4'
+    publishDir "${params.outdir}/population_genomics/clam/depth", mode: 'copy', overwrite: true, pattern: '*.d4'
     input:
     tuple val(sample), path(bam), path(bai)
     output:
@@ -537,7 +531,7 @@ process MOSDEPTH_D4 {
 }
 
 process CLAM_LOCI {
-    publishDir "${params.outdir}/population_genomics/clam", mode: 'copy', pattern: 'callable.zarr'
+    publishDir "${params.outdir}/population_genomics/clam", mode: 'copy', overwrite: true, pattern: 'callable.zarr'
     input:
     path depths
     path sample_population
@@ -553,7 +547,7 @@ process CLAM_LOCI {
 }
 
 process CLAM_STATS {
-    publishDir "${params.outdir}/population_genomics/clam/statistics", mode: 'copy'
+    publishDir "${params.outdir}/population_genomics/clam/statistics", mode: 'copy', overwrite: true
     input:
     tuple path(vcf), path(idx)
     path loci
@@ -569,7 +563,7 @@ process CLAM_STATS {
 }
 
 process FIS {
-    publishDir "${params.outdir}/population_genomics/fis", mode: 'copy'
+    publishDir "${params.outdir}/population_genomics/fis", mode: 'copy', overwrite: true
     input:
     tuple path(vcf), path(idx)
     path sample_population
@@ -583,7 +577,7 @@ process FIS {
 }
 
 process LD_DECAY {
-    publishDir "${params.outdir}/population_genomics/ld_decay", mode: 'copy'
+    publishDir "${params.outdir}/population_genomics/ld_decay", mode: 'copy', overwrite: true
     input:
     tuple path(vcf), path(idx)
     output:
@@ -596,7 +590,7 @@ process LD_DECAY {
 }
 
 process TAJIMA {
-    publishDir "${params.outdir}/population_genomics/tajima", mode: 'copy'
+    publishDir "${params.outdir}/population_genomics/tajima", mode: 'copy', overwrite: true
     input:
     tuple path(vcf), path(idx)
     output:
@@ -726,7 +720,7 @@ workflow {
             TREE(LD_PRUNE.out.vcf, channel.value(file("${projectDir}/scripts/vcf_to_fasta.R")))
         }
         if ('snmf' in requested || ('impute' in requested && params.impute_dataset == 'pruned')) {
-            GENO_PREP(LD_PRUNE.out.vcf, channel.value(file("${projectDir}/scripts/ped_to_geno.R")))
+            GENO_PREP(LD_PRUNE.out.vcf, channel.value(file("${projectDir}/scripts/vcf_to_geno.sh")))
             SNMF_ALPHA(GENO_PREP.out.geno, channel.value(file("${projectDir}/scripts/snmf_alpha.R")))
             if ('snmf' in requested) {
                 SNMF_FINAL(GENO_PREP.out.geno, SNMF_ALPHA.out.alpha, meta_ch,
@@ -739,7 +733,7 @@ workflow {
                 IMPUTE(GENO_PREP.out.geno, SNMF_ALPHA.out.alpha,
                     channel.value(file("${projectDir}/scripts/snmf_impute.R")))
             } else {
-                GENO_PREP_FULL(filtered_ch, channel.value(file("${projectDir}/scripts/ped_to_geno.R")))
+                GENO_PREP_FULL(filtered_ch, channel.value(file("${projectDir}/scripts/vcf_to_geno.sh")))
                 SNMF_ALPHA_FULL(GENO_PREP_FULL.out.geno, channel.value(file("${projectDir}/scripts/snmf_alpha.R")))
                 IMPUTE(GENO_PREP_FULL.out.geno, SNMF_ALPHA_FULL.out.alpha,
                     channel.value(file("${projectDir}/scripts/snmf_impute.R")))

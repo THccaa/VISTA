@@ -179,6 +179,20 @@ The template also shows how to override a specific process's CPU/memory/time set
 
 Useful controls include `prune_maf`, `prune_geno`, `prune_window`, `prune_step`, `prune_r2`, `pca_components`, `snmf_alpha`, `snmf_kmin`, `snmf_kmax`, `snmf_reps`, `impute_dataset`, `impute_k`, `clam_min_dp`, `clam_max_dp` and `clam_window`. See the annotated config rather than relying on fixed settings across projects.
 
+LEA input preparation streams the LD-pruned VCF for sNMF and pruned imputation,
+or the full filtered VCF for full imputation, using `bcftools query` and AWK.
+`scripts/vcf_to_geno.sh input.vcf.gz genotypes.geno sample_order.tsv` writes one
+SNP per row and preserves VCF header sample order. Diploid reference, heterozygous
+and alternate calls become `2`, `1` and `0`; fully or partially missing calls
+become `9` (including a lone `.` with unspecified ploidy). Multiallelic sites,
+non-SNP alleles and other ploidies are rejected. Memory use is proportional to
+one variant record, and no PED intermediate is created. The converter is a
+tracked Nextflow input: rerun with `-resume` to refresh preparation and affected
+downstream tasks while retaining completed upstream tasks.
+
+Converter regression tests use `python3 -m unittest discover -s tests -v` with
+`bcftools` on `PATH`; the LEA acceptance test also requires `Rscript` and LEA.
+
 ### STAR gene counts (RNA mode)
 
 `--quantMode GeneCounts` outputs a `sample.ReadsPerGene.out.tab` file for every sample in `expression/star_counts/` and four merged tables in `expression/`:
@@ -220,6 +234,26 @@ my_analysis/
 
 Individual subdirectories appear only when their corresponding workflow steps are run; e.g., RNA expression-only analysis has `expression/` but no `variants/`. `-resume` needs the existing `work/` directory and `.nextflow/` state; do not delete these between incremental runs.
 
+VISTA supports restarting with `-resume`: unchanged tasks are reused, while
+changed tasks and their affected downstream analyses are recalculated. Every
+`publishDir` explicitly sets `overwrite: true`, so current task outputs replace
+existing published files with the same names, including on resumed runs. Output
+directories, filenames and publishing patterns stay the same; files outside
+those published outputs are left alone. Files from older runs that are no longer
+produced are **not removed automatically**, so use a separate output directory
+for a different analysis and review obsolete files when changing the selected
+analyses or output names.
+
+Run the publication integration test with `nextflow` and Java on `PATH`:
+
+```bash
+python3 -m unittest discover -s tests -p 'test_publish_resume.py' -v
+```
+
+It runs a small workflow three times in a temporary directory and checks task
+cache statuses, task hashes and published contents after a change and an
+unchanged restart, including restoration of stale published copies from cache.
+
 ## Assumptions and limitations
 
 - The current bcftools workflow calls **diploid genotypes** (`--ploidy 2`). It can be used with separately mapped/called tetraploid subgenomes represented as diploid loci, but it is not a general polyploid variant caller.
@@ -238,6 +272,7 @@ Individual subdirectories appear only when their corresponding workflow steps ar
 - **Unexpected parameters?** Check the automatically loaded `project.config` (its path is printed at launch), additional `-c` files, and command-line `--...` overrides.
 - **Missing containers?** Build required `.sif` files using `containers/build.sh` and ensure Apptainer can see the relevant shared mounts.
 - **No output after filtering or LD pruning?** Inspect `QC/variants/` and consider whether filtering thresholds suit the sequencing depth and sample size.
+- **Imputation with complete genotypes:** Missing calls are encoded as `9`. If none are present, `scripts/snmf_impute.R` skips sNMF and imputation, exports the unchanged genotypes in the usual LFMM format, and records `run=NA` and `imputation=skipped` in `imputed_parameters.txt`. Existing output filenames and sample order are preserved. Inputs containing `9` use the existing imputation procedure.
 
 ---
 
