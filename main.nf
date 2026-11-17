@@ -495,6 +495,7 @@ process IMPUTE {
 }
 
 
+
 process TREE {
     publishDir "${params.outdir}/population_genomics/phylogeny", mode: 'copy', overwrite: true
 
@@ -510,11 +511,32 @@ process TREE {
     """
     Rscript '${conversion_script}' '${vcf}' tree_alignment.fasta
 
-    iqtree2 -s tree_alignment.fasta -m GTR+ASC -B ${params.tree_bootstrap} \\
-        -T ${task.cpus} --seed ${params.seed} --prefix tree
+    # First attempt: complete alignment
+    if iqtree2 -s tree_alignment.fasta -m GTR+ASC -B ${params.tree_bootstrap} \\
+        -T ${task.cpus} --seed ${params.seed} --prefix tree > iqtree_attempt.log 2>&1; then
+
+        echo "IQ-TREE completed using the full alignment."
+
+    # Fallback: IQ-TREE detected invariant sites
+    elif grep -Fq 'Invalid use of +ASC because of' iqtree_attempt.log && \\
+         [ -s tree.varsites.phy ]; then
+
+        echo "IQ-TREE detected invariant sites. Retrying with tree.varsites.phy."
+
+        iqtree2 -s tree.varsites.phy -m GTR+ASC -B ${params.tree_bootstrap} \\
+            -T ${task.cpus} --seed ${params.seed} --prefix tree_retry
+
+        # Preserve standard VISTA output filenames
+        for f in tree_retry.*; do
+            mv "\$f" "tree.\${f#tree_retry.}"
+        done
+
+    else
+        cat iqtree_attempt.log >&2
+        exit 1
+    fi
     """
 }
-
 
 process MOSDEPTH_D4 {
     tag "$sample"
