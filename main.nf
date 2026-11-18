@@ -463,19 +463,46 @@ process SNMF_ALPHA_FULL {
 }
 
 
+// Computation only: run all sNMF repetitions, save the complete LEA project
+// (location-independent, so it loads from any work directory) and export the
+// cross-entropy table. Plotting lives in SNMF_REPORT, so a plotting error no
+// longer forces the expensive sNMF fits to be repeated.
 process SNMF_FINAL {
-    publishDir "${params.outdir}/population_genomics/snmf", mode: 'copy', overwrite: true
+    publishDir "${params.outdir}/population_genomics/snmf", mode: 'copy', overwrite: true, pattern: 'sNMF_*'
     input:
     tuple path(geno), path(sample_order)
-    path(alpha_file)
-    path metadata
+    path alpha_file
     path script_file
     output:
-    path('sNMF_*'), emit: results
+    tuple path('genotypes.snmfProject'), path('genotypes.snmf'), emit: project
+    path('sNMF_sample_order.tsv'), emit: sample_order
+    path('sNMF_cross_entropy.csv'), emit: cross_entropy
     script:
     """
-    Rscript '${script_file}' '${geno}' '${sample_order}' '${metadata}' '${alpha_file}' \\
+    Rscript '${script_file}' '${geno}' '${sample_order}' '${alpha_file}' \\
         ${params.snmf_kmin} ${params.snmf_kmax} ${params.snmf_reps} ${task.cpus} ${params.seed}
+    """
+}
+
+// Reporting only: load the completed project (LEA::load.snmfProject, never
+// LEA::snmf), pick the best repetition per K, export Q matrices and plots.
+// Depends on SNMF_FINAL outputs and on the tracked report script, so editing
+// scripts/snmf_report.R only re-runs this process under -resume.
+process SNMF_REPORT {
+    publishDir "${params.outdir}/population_genomics/snmf", mode: 'copy', overwrite: true
+    input:
+    tuple path(project_file), path(snmf_dir)
+    path sample_order
+    path cross_entropy
+    path metadata
+    path alpha_file
+    path script_file
+    output:
+    path('sNMF_K*_Q.csv'), emit: q_matrices
+    path('sNMF_ancestry.pdf'), emit: plots
+    script:
+    """
+    Rscript '${script_file}' '${project_file}' '${sample_order}' '${cross_entropy}' '${metadata}' '${alpha_file}'
     """
 }
 
@@ -745,8 +772,11 @@ workflow {
             GENO_PREP(LD_PRUNE.out.vcf, channel.value(file("${projectDir}/scripts/vcf_to_geno.sh")))
             SNMF_ALPHA(GENO_PREP.out.geno, channel.value(file("${projectDir}/scripts/snmf_alpha.R")))
             if ('snmf' in requested) {
-                SNMF_FINAL(GENO_PREP.out.geno, SNMF_ALPHA.out.alpha, meta_ch,
+                SNMF_FINAL(GENO_PREP.out.geno, SNMF_ALPHA.out.alpha,
                     channel.value(file("${projectDir}/scripts/snmf_final.R")))
+                SNMF_REPORT(SNMF_FINAL.out.project, SNMF_FINAL.out.sample_order,
+                    SNMF_FINAL.out.cross_entropy, meta_ch, SNMF_ALPHA.out.alpha,
+                    channel.value(file("${projectDir}/scripts/snmf_report.R")))
             }
         }
         if ('impute' in requested) {

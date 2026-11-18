@@ -169,7 +169,7 @@ The template also shows how to override a specific process's CPU/memory/time set
 | `basic` (default) | FASTQ pairs | QC, alignment; RNA gene counts; DNA SNP calling/filtering/LD pruning by default |
 | `pca` | LD-pruned VCF | PLINK2 principal components; tables, PDF, HTML |
 | `pcoa` | LD-pruned VCF | GENPOFAD distances + Lingoes-corrected PCoA; PDF/HTML |
-| `snmf` | LD-pruned VCF | LEA; optimize alpha by cross-entropy, run K range, export Q matrices and plots |
+| `snmf` | LD-pruned VCF | LEA; optimize alpha by cross-entropy, run the K range (`SNMF_FINAL`), then export Q matrices and plots (`SNMF_REPORT`) |
 | `tree` | LD-pruned VCF | IQ-TREE2 SNP tree (`GTR+ASC`), ultrafast bootstrap |
 | `pi,fst,dxy,het` | Full filtered VCF + BAM-derived callable sites | clam; selecting any one requests the combined clam calculation |
 | `fis` | Full filtered VCF + populations | Within-population heterozygosity/inbreeding statistics |
@@ -192,6 +192,31 @@ downstream tasks while retaining completed upstream tasks.
 
 Converter regression tests use `python3 -m unittest discover -s tests -v` with
 `bcftools` on `PATH`; the LEA acceptance test also requires `Rscript` and LEA.
+
+### sNMF: computation and reporting are separate processes
+
+The final sNMF step is split so that a plotting error never forces the
+expensive sNMF fits to be repeated:
+
+- **`SNMF_FINAL`** (computation only) runs `LEA::snmf()` for the configured K
+  range and repetitions, saves the complete LEA project
+  (`genotypes.snmfProject` + the `genotypes.snmf/` directory) in its Nextflow
+  work directory, and exports `sNMF_cross_entropy.csv` (columns `K`, `run`,
+  `cross_entropy`) and `sNMF_sample_order.tsv`. The project file is written
+  with an empty `projDir`, so the `.snmfProject` + `.snmf/` pair can be loaded
+  with `LEA::load.snmfProject()` from any directory, including a different
+  Nextflow work directory.
+- **`SNMF_REPORT`** (reporting only) depends on the `SNMF_FINAL` outputs and
+  loads the completed project — it never calls `LEA::snmf()`. It selects the
+  best repetition per K by minimum cross-entropy and writes `sNMF_K*_Q.csv`,
+  `sNMF_K*_population_Q.csv` (population means from `metadata.csv`) and
+  `sNMF_ancestry.pdf` (one ancestry barplot per K plus a cross-entropy page).
+
+Both R scripts are tracked Nextflow `path` inputs. With `-resume`, editing
+`scripts/snmf_report.R` re-runs only `SNMF_REPORT`; changing `snmf_alpha`,
+`snmf_kmin`, `snmf_kmax`, `snmf_reps` or `seed` invalidates `SNMF_FINAL`.
+Both processes publish with `overwrite: true`, so resumed runs replace
+same-named published reports.
 
 ### STAR gene counts (RNA mode)
 
@@ -273,6 +298,22 @@ unchanged restart, including restoration of stale published copies from cache.
 - **Missing containers?** Build required `.sif` files using `containers/build.sh` and ensure Apptainer can see the relevant shared mounts.
 - **No output after filtering or LD pruning?** Inspect `QC/variants/` and consider whether filtering thresholds suit the sequencing depth and sample size.
 - **Imputation with complete genotypes:** Missing calls are encoded as `9`. If none are present, `scripts/snmf_impute.R` skips sNMF and imputation, exports the unchanged genotypes in the usual LFMM format, and records `run=NA` and `imputation=skipped` in `imputed_parameters.txt`. Existing output filenames and sample order are preserved. Inputs containing `9` use the existing imputation procedure.
+
+- **Recovering an sNMF run whose reporting failed:** `SNMF_FINAL` saves the complete LEA project in its work directory as `genotypes.snmfProject` plus the `genotypes.snmf/` directory (per-run `.snmfClass`/`.Q`/`.G` files and the masked genotypes). The `.snmfProject` file alone is **not** self-contained: it stores the paths of those files, so both must be kept together. To regenerate all reports without repeating the sNMF fits, copy `genotypes.snmfProject`, `genotypes.snmf/`, `sNMF_cross_entropy.csv`, `sNMF_sample_order.tsv`, `metadata.csv` and `alpha_selected.txt` into one directory and run:
+
+  ```bash
+  Rscript /path/to/vista/scripts/snmf_report.R genotypes.snmfProject \
+      sNMF_sample_order.tsv sNMF_cross_entropy.csv metadata.csv alpha_selected.txt
+  ```
+
+  Projects written by older VISTA/LEA versions store an **absolute** `projDir` in the `.snmfProject` file, so they only load from their original directory. Make a copy portable first (this only rewrites the small project file; no sNMF step is re-run):
+
+  ```bash
+  Rscript -e 'p <- dget("genotypes.snmfProject"); p@projDir <- ""; p@runs <- list(); dput(p, "genotypes.snmfProject")'
+  Rscript -e 'library(LEA); p <- load.snmfProject("genotypes.snmfProject"); print(cross.entropy(p, K = 3))'  # sanity check
+  ```
+
+  After that, `LEA::load.snmfProject("genotypes.snmfProject")` works in any directory containing the accompanying `genotypes.snmf/` folder, e.g. a new Nextflow work directory or a recovery directory.
 
 ---
 
