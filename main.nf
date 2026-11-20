@@ -236,6 +236,7 @@ process CONCAT_REGIONS {
 }
 
 
+
 process FILTER_VARIANTS {
     publishDir "${params.outdir}/variants", mode: 'copy', overwrite: true, pattern: 'calls.filtered.vcf.gz*'
     publishDir "${params.outdir}/variants", mode: 'copy', overwrite: true, pattern: 'calls.norm.bcf*'
@@ -260,10 +261,15 @@ process FILTER_VARIANTS {
     ${params.bcftools_bin} +setGT calls.norm.bcf -Ob -o calls.gtmasked.bcf -- \\
         -t q -n . -i 'FMT/DP<${params.min_dp} | FMT/GQ<${params.min_gq} | (GT="het" & (FMT/AD[:0]<${params.min_het_ad} | FMT/AD[:1]<${params.min_het_ad}))'
 
-    # Retain high-quality, biallelic SNPs
-    ${params.bcftools_bin} view -i 'QUAL>=${params.min_site_qual} && GT="alt"' \\
+    # Recalculate missingness after genotype masking and retain biallelic SNPs
+    # with at most the configured fraction of missing genotypes
+    set -o pipefail
+
+    ${params.bcftools_bin} +fill-tags calls.gtmasked.bcf -Ou -- -t F_MISSING,AC,AN | \\
+        ${params.bcftools_bin} view \\
+        -i 'QUAL>=${params.min_site_qual} && GT="alt" && INFO/F_MISSING<=${params.max_missing}' \\
         --min-alleles 2 --max-alleles 2 --types snps \\
-        -Oz -o calls.filtered.vcf.gz calls.gtmasked.bcf
+        -Oz -o calls.filtered.vcf.gz
 
     ${params.bcftools_bin} index --csi calls.filtered.vcf.gz
     ${params.bcftools_bin} stats calls.filtered.vcf.gz > calls.filtered.stats.txt
@@ -271,6 +277,7 @@ process FILTER_VARIANTS {
     rm calls.gtmasked.bcf
     """
 }
+
 
 process R_QC_REPORT {
     publishDir "${params.outdir}/QC/summary", mode: 'copy', overwrite: true
