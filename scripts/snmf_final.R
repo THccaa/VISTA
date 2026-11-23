@@ -7,7 +7,7 @@ a <- commandArgs(TRUE)
 geno <- a[1]; ids <- readLines(a[2]); alpha <- as.numeric(readLines(a[3])[1])
 kmin <- as.integer(a[4]); kmax <- as.integer(a[5]); reps <- as.integer(a[6]); cpus <- as.integer(a[7]); seed <- as.integer(a[8])
 kmax <- min(kmax,length(ids)-1L)
-if (kmax < kmin || kmin < 2) stop("Require 2 <= K < number of samples")
+if (kmax < kmin || kmin < 1) stop("Require 1 <= K < number of samples")
 # Materialize the genotype file locally: under Nextflow's stageInMode 'symlink'
 # the staged input is a symlink, and LEA would then resolve it and write the
 # sNMF project next to the original file instead of this working directory.

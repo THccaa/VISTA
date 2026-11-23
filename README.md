@@ -161,23 +161,87 @@ The launcher automatically loads `./project.config` when it exists; no additiona
 **Precedence, lowest to highest:** installed `nextflow.config` → auto-loaded `project.config` → additional `-c` config(s) → command-line `--parameter` values. Relative `metadata`/`outdir` settings use the analysis directory. Full parameter explanations, units and default values are in [`nextflow.config`](nextflow.config). Nextflow configuration precedence: [Seqera documentation](https://docs.seqera.io/nextflow/config/).
 
 The template also shows how to override a specific process's CPU/memory/time settings if a dataset needs more resources.
+Resources and container images are defined together per process; the
+`apptainer` profile enables the runtime while retaining those resource requests.
 
 ## Available analyses
 
 | Select with `--analyses` | Input | Method / output |
 |---|---|---|
 | `basic` (default) | FASTQ pairs | QC, alignment; RNA gene counts; DNA SNP calling/filtering/LD pruning by default |
-| `pca` | LD-pruned VCF | PLINK2 principal components; tables, PDF, HTML |
-| `pcoa` | LD-pruned VCF | GENPOFAD distances + Lingoes-corrected PCoA; PDF/HTML |
+| `pca` | LD-pruned VCF | PLINK2 principal components (`PCA`); tables, PDF/HTML variants (`PCA_REPORT`) |
+| `pcoa` | LD-pruned VCF | GENPOFAD distances + PCoA (`PCOA`); tables, PDF/HTML variants (`PCOA_REPORT`) |
 | `snmf` | LD-pruned VCF | LEA; optimize alpha by cross-entropy, run the K range (`SNMF_FINAL`), then export Q matrices and plots (`SNMF_REPORT`) |
-| `tree` | LD-pruned VCF | IQ-TREE2 SNP tree (`GTR+ASC`), ultrafast bootstrap |
+| `tree` | LD-pruned VCF | IQ-TREE2 SNP tree (`GTR+ASC`), ultrafast bootstrap; annotated PDFs (`TREE_REPORT`) |
 | `pi,fst,dxy,het` | Full filtered VCF + BAM-derived callable sites | clam; selecting any one requests the combined clam calculation |
 | `fis` | Full filtered VCF + populations | Within-population heterozygosity/inbreeding statistics |
-| `ld_decay` | Full filtered VCF | PopLDdecay |
+| `ld_decay` | Full filtered VCF | PopLDdecay; distance/pair-count table and PDF (`LD_DECAY_REPORT`) |
 | `tajima` | Full filtered VCF | Windowed Tajima's D (VCFtools; caveat below) |
 | `impute` | Full filtered or LD-pruned VCF | LEA/sNMF imputation; LFMM genotype matrix, not an imputed VCF |
 
-Useful controls include `prune_maf`, `prune_geno`, `prune_window`, `prune_step`, `prune_r2`, `pca_components`, `snmf_alpha`, `snmf_kmin`, `snmf_kmax`, `snmf_reps`, `impute_dataset`, `impute_k`, `clam_min_dp`, `clam_max_dp` and `clam_window`. See the annotated config rather than relying on fixed settings across projects.
+Useful controls include `prune_maf`, `prune_geno`, `prune_window`, `prune_step`, `prune_r2`, `pca_components`, `snmf_alpha`, `snmf_kmin`, `snmf_kmax`, `snmf_reps`, `impute_dataset`, `impute_k`, `clam_min_dp`, `clam_max_dp`, `clam_window`, `clam_per_sample` and `clam_smooth_windows`. See the annotated config rather than relying on fixed settings across projects.
+
+### Calculation and reporting dependencies
+
+These are normal dependencies for a new run, from FASTQs or a supplied VCF.
+`POPGEN_METADATA` first checks that the filtered VCF and metadata contain
+exactly the same unique sample IDs; leading zeros are preserved. Independent
+branches retain their own recorded sample order and reports join by exact ID.
+Sample/population names use letters, digits, dots, underscores and hyphens;
+missing population labels become `default`.
+
+| Calculation | Reporting | Additional inputs |
+|---|---|---|
+| `PCA` | `PCA_REPORT` | Metadata; sNMF assignments only when `snmf` is selected |
+| `PCOA` | `PCOA_REPORT` | Metadata; optional sNMF assignments |
+| `SNMF_FINAL` | `SNMF_REPORT` | Metadata; completed LEA project and cross-entropy |
+| `TREE` | `TREE_REPORT` | Metadata; optional sNMF assignments |
+| `CLAM_STATS` | `CLAM_PLOTS` | Metadata; optional sNMF assignments; chromosome lengths |
+| `LD_DECAY` | `LD_DECAY_REPORT` | PopLDdecay's distance-bin statistics |
+
+Calculations never wait for sNMF colouring. When `snmf` is requested,
+Nextflow holds the relevant reporting tasks until `SNMF_REPORT` emits its
+assignment table. Otherwise reports run without that input; no analysis
+automatically enables sNMF. For example, `--analyses pca,pcoa,snmf` produces
+raw, population-coloured and sNMF-coloured ordinations; `--analyses pca,pcoa`
+produces the first two. Tree and diversity analyses remain independently
+selectable. Reporting scripts and shared helpers are tracked `path` inputs
+only to reports, so palette/report edits do not rerun the calculations.
+
+### Ordination, tree and LD-decay reports
+
+Under `population_genomics/pca/` and `population_genomics/pcoa/`, the prefixes
+`PCA` and `PCoA` each have `_raw`, `_population` and, when requested, `_snmf`
+variants in both `.pdf` and interactive `.html` formats. Existing `_plot.pdf`
+and `_interactive.html` names are retained as population-coloured aliases.
+Coordinate/eigenvalue CSVs retain the original sample IDs and include the
+annotations used in the figures. Only categorical sNMF colouring uses the
+60% rule below; raw ordination coordinates are unchanged.
+
+PCA axes show PLINK eigenvalues, since a requested subset of eigenvalues
+does not establish total variance. The eigenvalue table distinguishes the
+fraction of reported positive eigenvalues from a total-variance fraction.
+PCoA uses matched Lingoes-corrected coordinates and eigenvalues when a
+correction is required, otherwise ordinary coordinates/eigenvalues. A
+missing second axis is displayed at zero and labelled as unavailable rather
+than interpreted as an inferred biological dimension.
+Missing or partially missing genotypes are excluded pairwise for GENPOFAD;
+pairs with no overlapping called SNPs fail explicitly instead of receiving
+an invented distance.
+
+PLINK normally rejects frequency/LD estimation with fewer than 50 founders.
+For an intentionally small exploratory cohort, `plink_allow_small_samples = true`
+explicitly enables its `--bad-freqs`/`--bad-ld` overrides for PCA and pruning;
+the default retains PLINK's safeguards. Small-cohort frequencies and LD have
+limited precision ([PLINK documentation](https://www.cog-genomics.org/plink/2.0/input)).
+
+`population_genomics/phylogeny/` contains `tree_raw.pdf`,
+`tree_population.pdf`, optional `tree_snmf.pdf` and
+`tree_tip_annotations.csv`, alongside the IQ-TREE outputs. Trees are shown
+without assigning an ancestral root. `population_genomics/ld_decay/` contains
+`LDdecay.stat.gz`, `LDdecay_summary.csv` and `LDdecay_plot.pdf`. LD distances
+are in bp in the table and kb on the plot; mean r² is reconstructed from
+each distance bin's summed r² and pair count, retaining the reported values.
 
 LEA input preparation streams the LD-pruned VCF for sNMF and pruned imputation,
 or the full filtered VCF for full imputation, using `bcftools query` and AWK.
@@ -211,12 +275,91 @@ expensive sNMF fits to be repeated:
   best repetition per K by minimum cross-entropy and writes `sNMF_K*_Q.csv`,
   `sNMF_K*_population_Q.csv` (population means from `metadata.csv`) and
   `sNMF_ancestry.pdf` (one ancestry barplot per K plus a cross-entropy page).
+  For each K, individuals are sorted by their largest ancestry component,
+  decreasing membership in that component, then sample ID; actual IDs are
+  printed vertically. A shared muted palette retains its first 15 colours
+  and extends deterministically for larger K; the same cluster colours are
+  used by ordination, tree and clam reports. Colours identify component
+  numbers; independent fits at different K are not aligned ancestral
+  populations. Many simultaneous colours cannot be fully distinguishable
+  for every colour-vision deficiency. The final K range supports
+  `1 <= K < number of samples`.
+  Automatic alpha tuning requires at least three samples; for two samples,
+  use an explicit positive `snmf_alpha` and `snmf_kmin = snmf_kmax = 1`.
+  Q dimensions, finite nonnegative values, sample identities and row sums
+  are checked before plotting. Invalid Q data fail with a diagnostic. Valid
+  rows within text-rounding tolerance are scaled to unit height only for
+  display, preventing hard y-axis limits from dropping stacked segments;
+  exported coefficients retain their original values.
+
+`sNMF_best_k.tsv` records the K/run with the **lowest masked-genotype
+cross-entropy across all evaluated runs**, its score and selection method.
+Exact ties choose smaller K, then smaller run number. This is LEA's predictive
+criterion ([LEA manual](https://bioconductor.org/packages/release/bioc/manuals/LEA/man/LEA.pdf)),
+not Evanno's ΔK, which is not defined for these cross-entropy scores. Selection
+is restricted to the configured K range; a minimum at its boundary warrants
+examining a wider range. `sNMF_best_assignment.tsv` contains `sample`, `K`,
+`dominant_cluster`, `assigned_cluster`, `max_ancestry`, `assignment_threshold`
+and `run` from that K's best-run Q matrix (component ties choose the lowest
+component number). `assigned_cluster` is the dominant cluster only when
+`max_ancestry >= 0.60`; lower memberships are labelled **`Admixed`**, shown
+in neutral grey consistently in every categorical report. The threshold
+does not alter Q values, ancestry stacks or dominant-cluster ordering.
 
 Both R scripts are tracked Nextflow `path` inputs. With `-resume`, editing
-`scripts/snmf_report.R` re-runs only `SNMF_REPORT`; changing `snmf_alpha`,
+`scripts/snmf_report.R` re-runs `SNMF_REPORT` and dependent reports; changing `snmf_alpha`,
 `snmf_kmin`, `snmf_kmax`, `snmf_reps` or `seed` invalidates `SNMF_FINAL`.
 Both processes publish with `overwrite: true`, so resumed runs replace
 same-named published reports.
+
+### clam diversity plots
+
+`CLAM_PLOTS` reads the `CLAM_STATS` results channel and metadata, publishing
+`clam_individual_summary.pdf/.csv` and `clam_genomewide_pi_het.pdf/.csv` to
+`population_genomics/clam/plots/` with overwrite enabled. The R script is a
+tracked input: changing `scripts/clam_plots.R`, `clam_smooth_windows` (default
+5) or `clam_chromosome_regex` only repeats plotting under `-resume`.
+The plotting process uses `popgen.sif`; the clam calculation uses `clam.sif`.
+Adding `snmf` to `--analyses` supplies best-run assignments directly through
+a channel. Without sNMF, individual points use a neutral colour. Metadata
+and assignment sample IDs must match exactly; missing or duplicate IDs fail.
+
+The input schema is clam 1.1.4's `pi.tsv` (`chrom`, `start`, `end`,
+`population`, `pi`, `comparisons`, `differences`) and `heterozygosity.tsv`
+(`chrom`, `start`, `end`, `sample`, `population`, `het_total`,
+`callable_total`, `heterozygosity`). π is **population-level**, not an
+individual statistic, so the upper summary panel explicitly shows population
+π. New runs default to `clam_per_sample = true`: `CLAM_LOCI` runs
+`loci --per-sample` to retain individual callable masks, and the lower panel
+shows one point per callable individual plus a violin when enough values
+exist. With `clam_per_sample = false`, population-count masks produce
+population-level heterozygosity instead; the panel and CSV state that level.
+No individual π or individual heterozygosity is invented from population
+outputs. See the [clam documentation](https://cademirch.github.io/clam/).
+When π contains differences but all heterozygous counts are zero, tables
+and plots flag this for checking against the source VCF and clam mode;
+original zero counts are preserved.
+
+Summaries and genome-window aggregation pool numerators and denominators:
+π = summed differences / summed comparisons; heterozygosity = summed
+heterozygous calls / summed callable sample-sites. Across populations these
+are weighted **within-population** π, not π of a merged population; no
+between-population differences are added. The genome figure uses actual
+window coordinates, natural chromosome order, and lengths from the reference
+FAI or VCF header where supplied, otherwise observed window ends. The default
+`clam_chromosome_regex` includes numeric/sex chromosomes, letter suffixes and
+numbered assembly parts such as `chr1H_1`, with optional `chr`/`chromosome`
+prefixes; override it for other naming schemes. Assembly parts remain
+separately labelled reference sequences. Unanchored
+contigs are excluded from the figure but retained in the CSV. Rolling means
+pool denominators within each chromosome and contiguous coverage segment;
+missing windows and large gaps break the smoother. Original counts, rates,
+positions and smoothed values remain in the genome CSV: `row_type` separates
+`original` source records, `pooled` window estimates (with `smoothed_value`)
+and `chromosome` layout records, including chromosomes with no coverage.
+Terminal windows retain their original bounds; only display positions are
+clipped to supplied reference lengths. Sparse RADseq data
+describe callable loci and need not represent the whole chromosome uniformly.
 
 ### STAR gene counts (RNA mode)
 
@@ -299,21 +442,10 @@ unchanged restart, including restoration of stale published copies from cache.
 - **No output after filtering or LD pruning?** Inspect `QC/variants/` and consider whether filtering thresholds suit the sequencing depth and sample size.
 - **Imputation with complete genotypes:** Missing calls are encoded as `9`. If none are present, `scripts/snmf_impute.R` skips sNMF and imputation, exports the unchanged genotypes in the usual LFMM format, and records `run=NA` and `imputation=skipped` in `imputed_parameters.txt`. Existing output filenames and sample order are preserved. Inputs containing `9` use the existing imputation procedure.
 
-- **Recovering an sNMF run whose reporting failed:** `SNMF_FINAL` saves the complete LEA project in its work directory as `genotypes.snmfProject` plus the `genotypes.snmf/` directory (per-run `.snmfClass`/`.Q`/`.G` files and the masked genotypes). The `.snmfProject` file alone is **not** self-contained: it stores the paths of those files, so both must be kept together. To regenerate all reports without repeating the sNMF fits, copy `genotypes.snmfProject`, `genotypes.snmf/`, `sNMF_cross_entropy.csv`, `sNMF_sample_order.tsv`, `metadata.csv` and `alpha_selected.txt` into one directory and run:
-
-  ```bash
-  Rscript /path/to/vista/scripts/snmf_report.R genotypes.snmfProject \
-      sNMF_sample_order.tsv sNMF_cross_entropy.csv metadata.csv alpha_selected.txt
-  ```
-
-  Projects written by older VISTA/LEA versions store an **absolute** `projDir` in the `.snmfProject` file, so they only load from their original directory. Make a copy portable first (this only rewrites the small project file; no sNMF step is re-run):
-
-  ```bash
-  Rscript -e 'p <- dget("genotypes.snmfProject"); p@projDir <- ""; p@runs <- list(); dput(p, "genotypes.snmfProject")'
-  Rscript -e 'library(LEA); p <- load.snmfProject("genotypes.snmfProject"); print(cross.entropy(p, K = 3))'  # sanity check
-  ```
-
-  After that, `LEA::load.snmfProject("genotypes.snmfProject")` works in any directory containing the accompanying `genotypes.snmf/` folder, e.g. a new Nextflow work directory or a recovery directory.
+- **Reports finish later than calculations:** When `snmf` is selected, coloured
+  reports wait for `SNMF_REPORT` even if PCA, PCoA, tree or clam calculations
+  have already finished. Nextflow supplies all inputs through channels; no
+  copying from publication directories or manual report launch is required.
 
 ---
 

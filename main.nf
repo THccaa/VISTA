@@ -330,14 +330,18 @@ process LD_PRUNE {
     path('ld_prune.log'), emit: log
 
     script:
+    def small_sample_args = params.plink_allow_small_samples.toString().toLowerCase() == 'true' ? '--bad-freqs --bad-ld' : ''
     """
     plink2 --vcf '${vcf}' --double-id --allow-extra-chr \\
+        --threads ${task.cpus} --seed ${params.seed} \\
         --set-all-var-ids '@:#:\$r:\$a' --new-id-max-allele-len 200 truncate \\
+        ${small_sample_args} \\
         --maf ${params.prune_maf} --geno ${params.prune_geno} \\
         --indep-pairwise ${params.prune_window} ${params.prune_step} ${params.prune_r2} \\
         --out ld_prune
     test -s ld_prune.prune.in || { echo 'ERROR: no SNPs survived LD-pruning filters' >&2; exit 1; }
     plink2 --vcf '${vcf}' --double-id --allow-extra-chr \\
+        --threads ${task.cpus} --seed ${params.seed} \\
         --set-all-var-ids '@:#:\$r:\$a' --new-id-max-allele-len 200 truncate \\
         --extract ld_prune.prune.in --export vcf bgz id-paste=iid \\
         --out calls.LDpruned
@@ -364,16 +368,20 @@ process VARIANT_QC {
 
 process POPGEN_METADATA {
     input:
+    tuple path(vcf), path(idx)
     path metadata
     path prep_script
     val require_groups
 
     output:
     path('sample_population.tsv'), emit: samples
+    path('vcf_sample_order.tsv'), emit: sample_order
+    tuple path(vcf), path(idx), emit: vcf
 
     script:
     """
-    Rscript '${prep_script}' '${metadata}' sample_population.tsv '${require_groups}'
+    bcftools query -l '${vcf}' > vcf_sample_order.tsv
+    Rscript '${prep_script}' '${metadata}' sample_population.tsv '${require_groups}' vcf_sample_order.tsv
     """
 }
 
@@ -381,20 +389,42 @@ process PCA {
     publishDir "${params.outdir}/population_genomics/pca", mode: 'copy', overwrite: true
     input:
     tuple path(vcf), path(idx)
-    path metadata
-    path plot_script
     output:
-    path('PCA_*'), emit: outputs
+    tuple path('PCA_plink.eigenvec'), path('PCA_plink.eigenval'), path('PCA_sample_order.tsv'), emit: scores
+    path('PCA_plink.log'), emit: log
     script:
+    def small_sample_args = params.plink_allow_small_samples.toString().toLowerCase() == 'true' ? '--bad-freqs' : ''
     """
-    n=\$(bcftools query -l '${vcf}' | wc -l)
+    bcftools query -l '${vcf}' > PCA_sample_order.tsv
+    n=\$(wc -l < PCA_sample_order.tsv)
     k=${params.pca_components}
     if (( k >= n )); then k=\$((n-1)); fi
-    if (( k < 2 )); then echo 'PCA requires >=3 samples' >&2; exit 1; fi
+    if (( k < 1 )); then echo 'PCA requires >=2 samples and at least one component' >&2; exit 1; fi
     plink2 --vcf '${vcf}' --double-id --allow-extra-chr \\
+        --threads ${task.cpus} --seed ${params.seed} \\
         --set-all-var-ids '@:#:\$r:\$a' --new-id-max-allele-len 200 truncate \\
+        ${small_sample_args} \\
         --pca \$k --out PCA_plink
-    Rscript '${plot_script}' PCA_plink.eigenvec PCA_plink.eigenval '${metadata}'
+    """
+}
+
+process PCA_REPORT {
+    publishDir "${params.outdir}/population_genomics/pca", mode: 'copy', overwrite: true
+    input:
+    tuple path(eigenvec), path(eigenval), path(sample_order)
+    path metadata
+    path assignments
+    path script_file
+    path report_helper
+    path ordination_helper
+    output:
+    path('PCA_*.csv'), emit: tables
+    path('PCA_*.pdf'), emit: plots
+    path('PCA_*.html'), emit: interactive
+    script:
+    def assignment_arg = assignments ? "'${assignments}'" : 'NONE'
+    """
+    Rscript '${script_file}' '${eigenvec}' '${eigenval}' '${sample_order}' '${metadata}' ${assignment_arg} '${report_helper}' '${ordination_helper}'
     """
 }
 
@@ -402,13 +432,32 @@ process PCOA {
     publishDir "${params.outdir}/population_genomics/pcoa", mode: 'copy', overwrite: true
     input:
     tuple path(vcf), path(idx)
-    path metadata
     path script_file
     output:
-    path('PCoA_*'), emit: outputs
+    tuple path('PCoA_scores.csv'), path('PCoA_eigenvalues_calculated.csv'), path('PCoA_sample_order.tsv'), emit: scores
     script:
     """
-    Rscript '${script_file}' '${vcf}' '${metadata}'
+    Rscript '${script_file}' '${vcf}'
+    """
+}
+
+process PCOA_REPORT {
+    publishDir "${params.outdir}/population_genomics/pcoa", mode: 'copy', overwrite: true
+    input:
+    tuple path(coordinates), path(eigenvalues), path(sample_order)
+    path metadata
+    path assignments
+    path script_file
+    path report_helper
+    path ordination_helper
+    output:
+    path('PCoA_*.csv'), emit: tables
+    path('PCoA_*.pdf'), emit: plots
+    path('PCoA_*.html'), emit: interactive
+    script:
+    def assignment_arg = assignments ? "'${assignments}'" : 'NONE'
+    """
+    Rscript '${script_file}' '${coordinates}' '${eigenvalues}' '${sample_order}' '${metadata}' ${assignment_arg} '${report_helper}' '${ordination_helper}'
     """
 }
 
@@ -494,7 +543,7 @@ process SNMF_FINAL {
 // Reporting only: load the completed project (LEA::load.snmfProject, never
 // LEA::snmf), pick the best repetition per K, export Q matrices and plots.
 // Depends on SNMF_FINAL outputs and on the tracked report script, so editing
-// scripts/snmf_report.R only re-runs this process under -resume.
+// scripts/snmf_report.R re-runs reporting and its consumers, leaving fits cached.
 process SNMF_REPORT {
     publishDir "${params.outdir}/population_genomics/snmf", mode: 'copy', overwrite: true
     input:
@@ -504,12 +553,15 @@ process SNMF_REPORT {
     path metadata
     path alpha_file
     path script_file
+    path report_helper
     output:
     path('sNMF_K*_Q.csv'), emit: q_matrices
     path('sNMF_ancestry.pdf'), emit: plots
+    path('sNMF_best_assignment.tsv'), emit: assignments
+    path('sNMF_best_k.tsv'), emit: best_k
     script:
     """
-    Rscript '${script_file}' '${project_file}' '${sample_order}' '${cross_entropy}' '${metadata}' '${alpha_file}'
+    Rscript '${script_file}' '${project_file}' '${sample_order}' '${cross_entropy}' '${metadata}' '${alpha_file}' '${report_helper}'
     """
 }
 
@@ -539,6 +591,7 @@ process TREE {
 
     output:
     path('tree.*'), emit: outputs
+    path('tree.treefile'), emit: tree
     path('tree_alignment.fasta'), emit: alignment
 
     script:
@@ -572,6 +625,24 @@ process TREE {
     """
 }
 
+process TREE_REPORT {
+    publishDir "${params.outdir}/population_genomics/phylogeny", mode: 'copy', overwrite: true
+    input:
+    path tree_file
+    path metadata
+    path assignments
+    path script_file
+    path report_helper
+    output:
+    path('tree_*.pdf'), emit: plots
+    path('tree_tip_annotations.csv'), emit: annotations
+    script:
+    def assignment_arg = assignments ? "'${assignments}'" : 'NONE'
+    """
+    Rscript '${script_file}' '${tree_file}' '${metadata}' ${assignment_arg} '${report_helper}'
+    """
+}
+
 process MOSDEPTH_D4 {
     tag "$sample"
     publishDir "${params.outdir}/population_genomics/clam/depth", mode: 'copy', overwrite: true, pattern: '*.d4'
@@ -594,11 +665,12 @@ process CLAM_LOCI {
     output:
     path('callable.zarr'), emit: loci
     script:
+    def per_sample_arg = params.clam_per_sample.toString().toLowerCase() == 'true' ? '--per-sample' : ''
     """
     awk -F '\t' 'BEGIN {OFS="\t"; print "sample_name", "file_path", "population"} \\
         NR>1 {print \$1, \$1 ".d4", \$2}' '${sample_population}' > clam_samples.tsv
     clam loci -o callable.zarr -m ${params.clam_min_dp} -M ${params.clam_max_dp} \\
-        -t ${task.cpus} --samples clam_samples.tsv
+        -t ${task.cpus} ${per_sample_arg} --samples clam_samples.tsv
     """
 }
 
@@ -615,6 +687,43 @@ process CLAM_STATS {
     mkdir -p clam_results
     clam stat -o clam_results/ -w ${params.clam_window} -t ${task.cpus} \\
         -c '${loci}' --samples '${sample_population}' '${vcf}'
+    """
+}
+
+// Reporting only. Optional sNMF assignments gate these plots, never CLAM_STATS.
+// Both scripts are tracked independently of their expensive calculations.
+process CLAM_PLOTS {
+    publishDir "${params.outdir}/population_genomics/clam/plots", mode: 'copy', overwrite: true
+    input:
+    path results
+    path metadata
+    path assignments
+    tuple path(vcf), path(idx)
+    path chromosome_sizes
+    path script_file
+    path report_helper
+    output:
+    path('clam_individual_summary.pdf'), emit: individual_plot
+    path('clam_individual_summary.csv'), emit: individual_table
+    path('clam_genomewide_pi_het.pdf'), emit: genomewide_plot
+    path('clam_genomewide_pi_het.csv'), emit: genomewide_table
+    script:
+    def assignment_arg = assignments ? "'${assignments}'" : 'NONE'
+    def sizes_command = chromosome_sizes ? "cp '${chromosome_sizes}' clam_chromosome_sizes.tsv" : """
+    bcftools view -h '${vcf}' | awk '
+        /^##contig=</ {
+            line=\$0; sub(/^##contig=</, "", line); sub(/>\$/, "", line)
+            n=split(line, fields, ","); id=""; len=""
+            for (i=1; i<=n; i++) {
+                if (fields[i] ~ /^ID=/) {id=fields[i]; sub(/^ID=/, "", id)}
+                if (fields[i] ~ /^length=/) {len=fields[i]; sub(/^length=/, "", len)}
+            }
+            if (id != "" && len ~ /^[0-9]+\$/) print id "\\t" len
+        }' > clam_chromosome_sizes.tsv
+    """
+    """
+    ${sizes_command}
+    Rscript '${script_file}' '${results}' '${metadata}' ${assignment_arg} ${params.clam_smooth_windows} clam_chromosome_sizes.tsv '${params.clam_chromosome_regex}' '${report_helper}'
     """
 }
 
@@ -638,10 +747,25 @@ process LD_DECAY {
     tuple path(vcf), path(idx)
     output:
     path('LDdecay*'), emit: result
+    path('LDdecay.stat.gz'), emit: table
     script:
     """
     PopLDdecay -InVCF '${vcf}' -OutStat LDdecay -MaxDist ${params.ld_max_kb} \\
-        -MAF ${params.ld_maf} -Miss ${params.ld_miss}
+        -MAF ${params.ld_maf} -Miss ${params.ld_miss} -OutType 1
+    """
+}
+
+process LD_DECAY_REPORT {
+    publishDir "${params.outdir}/population_genomics/ld_decay", mode: 'copy', overwrite: true
+    input:
+    path statistics
+    path script_file
+    output:
+    path('LDdecay_plot.pdf'), emit: plot
+    path('LDdecay_summary.csv'), emit: table
+    script:
+    """
+    Rscript '${script_file}' '${statistics}'
     """
 }
 
@@ -662,6 +786,12 @@ workflow {
     def requested = (params.analyses ?: 'basic').split(',').collect { it.trim().toLowerCase() }.findAll { it } as Set
     if (!(requested - allowed).isEmpty()) error "Unknown analyses: ${(requested - allowed).join(', ')}"
     def needs_clam = !(['pi','fst','dxy','het'].toSet().intersect(requested).isEmpty())
+    if (!(params.plink_allow_small_samples.toString().toLowerCase() in ['true', 'false']))
+        error '--plink_allow_small_samples must be true or false'
+    if (needs_clam && !(params.clam_per_sample.toString().toLowerCase() in ['true', 'false']))
+        error '--clam_per_sample must be true or false'
+    if ('pca' in requested && !(params.pca_components.toString() ==~ /[1-9][0-9]*/))
+        error '--pca_components must be a positive integer'
     def run_reads = !params.vcf
     // If unspecified, use variants for DNA only. CLI accepts --call_variants true/false.
     def variant_option = params.call_variants == null ? null : params.call_variants.toString().toLowerCase()
@@ -687,13 +817,26 @@ workflow {
     def meta = file(params.metadata, checkIfExists: true)
     def meta_ch = channel.value(meta)
     def filtered_ch
+    def validated_ch
     def bams_ch
     def fastp_json_ch
     def map_qc_files_ch
+    def star_reports_ch
+
+    // Validate the complete metadata cohort before emitting any per-sample
+    // reads/BAM inputs; names remain exact strings in every branch.
+    def metadata_rows_ch = channel.fromPath(params.metadata, checkIfExists: true)
+        .splitCsv(header: true).collect().flatMap { rows ->
+            if (!rows) error 'metadata.csv has no sample rows'
+            def ids = rows.collect { (it.sample ?: '').toString() }
+            if (ids.any { !(it ==~ /[A-Za-z0-9_.-]+/) })
+                error 'Sample names must be nonempty and contain only letters, numbers, dots, underscores or hyphens'
+            if (ids.toSet().size() != ids.size()) error 'metadata.csv has duplicate sample IDs'
+            rows
+        }
 
     if (run_reads) {
-        def samples_ch = channel.fromPath(params.metadata, checkIfExists: true)
-            .splitCsv(header: true).map { row ->
+        def samples_ch = metadata_rows_ch.map { row ->
                 def sample = (row.sample ?: '').trim()
                 if (!(sample ==~ /[A-Za-z0-9_.-]+/)) error "Invalid sample name: ${sample}"
                 if (!row.fastq_1 || !row.fastq_2) error "Missing fastq_1/fastq_2 for ${sample}"
@@ -739,7 +882,7 @@ workflow {
         filtered_ch = channel.value(tuple(file(params.vcf, checkIfExists: true), file(ix, checkIfExists: true)))
         if (needs_clam) {
             if (!params.bam_dir) error 'clam in --vcf mode requires --bam_dir (sample.bam + sample.bam.csi)'
-            bams_ch = channel.fromPath(params.metadata, checkIfExists: true).splitCsv(header: true).map { row ->
+            bams_ch = metadata_rows_ch.map { row ->
             def sample = (row.sample ?: '').trim()
             def bam = "${params.bam_dir}/${sample}.bam"
             def bam_index = file("${bam}.csi").exists() ? "${bam}.csi" : "${bam}.bai"
@@ -749,8 +892,13 @@ workflow {
     }
 
     if (has_vcf) {
-        LD_PRUNE(filtered_ch)
-        VARIANT_QC(filtered_ch, LD_PRUNE.out.vcf, channel.value(file("${projectDir}/scripts/variant_qc.sh")))
+        // Every SNP branch starts from the same validated sample cohort.
+        POPGEN_METADATA(filtered_ch, meta_ch,
+            channel.value(file("${projectDir}/scripts/metadata_population.R")),
+            (['fst','dxy','fis'].any { it in requested }).toString())
+        validated_ch = POPGEN_METADATA.out.vcf
+        LD_PRUNE(validated_ch)
+        VARIANT_QC(validated_ch, LD_PRUNE.out.vcf, channel.value(file("${projectDir}/scripts/variant_qc.sh")))
     }
     if (run_reads) {
         // A harmless marker file fulfils the QC process's path input when
@@ -758,23 +906,25 @@ workflow {
         // Collect the VARIANT_QC tables so one R_QC_REPORT execution stages every
         // QC_variant_*.csv at once (an uncollected queue channel would run the
         // process once per file, each time staging only one of the tables).
-        def variant_qc_inputs_ch = (has_vcf ? VARIANT_QC.out.tables
-                                            : channel.value(file("${projectDir}/scripts/no_variants.txt"))).collect()
+        def variant_qc_inputs_ch
+        if (has_vcf) {
+            variant_qc_inputs_ch = VARIANT_QC.out.tables.collect()
+        } else {
+            variant_qc_inputs_ch = channel.value(file("${projectDir}/scripts/no_variants.txt")).collect()
+        }
         R_QC_REPORT(fastp_json_ch.collect(), map_qc_files_ch.collect(), variant_qc_inputs_ch,
             channel.value(file("${projectDir}/scripts/qc_report.R")))
     }
 
     if (has_vcf) {
-        // Population assignments are needed for clam, sNMF plots and FIS.
-        if (needs_clam || 'snmf' in requested || 'pca' in requested || 'pcoa' in requested || 'fis' in requested) {
-            POPGEN_METADATA(meta_ch, channel.value(file("${projectDir}/scripts/metadata_population.R")),
-                (['fst','dxy','fis'].any { it in requested }).toString())
-        }
+        // An empty path collection stages no file and still emits a value for
+        // reports without sNMF. Only reports wait for optional assignments.
+        def assignments_ch = channel.value([])
         if ('pca' in requested) {
-            PCA(LD_PRUNE.out.vcf, meta_ch, channel.value(file("${projectDir}/scripts/pca_plot.R")))
+            PCA(LD_PRUNE.out.vcf)
         }
         if ('pcoa' in requested) {
-            PCOA(LD_PRUNE.out.vcf, meta_ch, channel.value(file("${projectDir}/scripts/pcoa.R")))
+            PCOA(LD_PRUNE.out.vcf, channel.value(file("${projectDir}/scripts/pcoa.R")))
         }
         if ('tree' in requested) {
             TREE(LD_PRUNE.out.vcf, channel.value(file("${projectDir}/scripts/vcf_to_fasta.R")))
@@ -787,8 +937,27 @@ workflow {
                     channel.value(file("${projectDir}/scripts/snmf_final.R")))
                 SNMF_REPORT(SNMF_FINAL.out.project, SNMF_FINAL.out.sample_order,
                     SNMF_FINAL.out.cross_entropy, meta_ch, SNMF_ALPHA.out.alpha,
-                    channel.value(file("${projectDir}/scripts/snmf_report.R")))
+                    channel.value(file("${projectDir}/scripts/snmf_report.R")),
+                    channel.value(file("${projectDir}/scripts/report_helpers.R")))
+                assignments_ch = SNMF_REPORT.out.assignments
             }
+        }
+        if ('pca' in requested) {
+            PCA_REPORT(PCA.out.scores, meta_ch, assignments_ch,
+                channel.value(file("${projectDir}/scripts/pca_plot.R")),
+                channel.value(file("${projectDir}/scripts/report_helpers.R")),
+                channel.value(file("${projectDir}/scripts/ordination_plot_helpers.R")))
+        }
+        if ('pcoa' in requested) {
+            PCOA_REPORT(PCOA.out.scores, meta_ch, assignments_ch,
+                channel.value(file("${projectDir}/scripts/pcoa_report.R")),
+                channel.value(file("${projectDir}/scripts/report_helpers.R")),
+                channel.value(file("${projectDir}/scripts/ordination_plot_helpers.R")))
+        }
+        if ('tree' in requested) {
+            TREE_REPORT(TREE.out.tree, meta_ch, assignments_ch,
+                channel.value(file("${projectDir}/scripts/tree_report.R")),
+                channel.value(file("${projectDir}/scripts/report_helpers.R")))
         }
         if ('impute' in requested) {
             if (!(params.impute_dataset in ['full', 'pruned'])) error '--impute_dataset must be full or pruned'
@@ -796,7 +965,7 @@ workflow {
                 IMPUTE(GENO_PREP.out.geno, SNMF_ALPHA.out.alpha,
                     channel.value(file("${projectDir}/scripts/snmf_impute.R")))
             } else {
-                GENO_PREP_FULL(filtered_ch, channel.value(file("${projectDir}/scripts/vcf_to_geno.sh")))
+                GENO_PREP_FULL(validated_ch, channel.value(file("${projectDir}/scripts/vcf_to_geno.sh")))
                 SNMF_ALPHA_FULL(GENO_PREP_FULL.out.geno, channel.value(file("${projectDir}/scripts/snmf_alpha.R")))
                 IMPUTE(GENO_PREP_FULL.out.geno, SNMF_ALPHA_FULL.out.alpha,
                     channel.value(file("${projectDir}/scripts/snmf_impute.R")))
@@ -806,11 +975,20 @@ workflow {
             MOSDEPTH_D4(bams_ch)
             def depth_files_ch = MOSDEPTH_D4.out.depth.map { sample, d4 -> d4 }.collect()
             CLAM_LOCI(depth_files_ch, POPGEN_METADATA.out.samples)
-            CLAM_STATS(filtered_ch, CLAM_LOCI.out.loci, POPGEN_METADATA.out.samples)
+            CLAM_STATS(validated_ch, CLAM_LOCI.out.loci, POPGEN_METADATA.out.samples)
+            def reference_fai = params.reference ? file("${params.reference}.fai") : null
+            def chromosome_sizes_ch = channel.value(reference_fai && reference_fai.exists() ? reference_fai : [])
+            CLAM_PLOTS(CLAM_STATS.out.results, meta_ch, assignments_ch,
+                validated_ch, chromosome_sizes_ch,
+                channel.value(file("${projectDir}/scripts/clam_plots.R")),
+                channel.value(file("${projectDir}/scripts/report_helpers.R")))
         }
-        if ('fis' in requested) FIS(filtered_ch, POPGEN_METADATA.out.samples,
+        if ('fis' in requested) FIS(validated_ch, POPGEN_METADATA.out.samples,
             channel.value(file("${projectDir}/scripts/fis.sh")))
-        if ('ld_decay' in requested) LD_DECAY(filtered_ch)
-        if ('tajima' in requested) TAJIMA(filtered_ch)
+        if ('ld_decay' in requested) {
+            LD_DECAY(validated_ch)
+            LD_DECAY_REPORT(LD_DECAY.out.table, channel.value(file("${projectDir}/scripts/ld_decay_report.R")))
+        }
+        if ('tajima' in requested) TAJIMA(validated_ch)
     }
 }
