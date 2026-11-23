@@ -48,6 +48,13 @@ if (nrow(d) != nrow(raw) || nrow(d) != nrow(map)) stop("Fastp and mapping sample
 # 2. Summary tables
 ################################################################################
 
+# Natural chromosome ordering (chr1, chr2, ..., chr10, ..., chrX, chrY, ...),
+# shared by the mapping and variant plots.
+order_chromosomes <- function(chromosomes) {
+  chr_index <- suppressWarnings(as.integer(sub("^chr([0-9]+).*", "\\1", chromosomes)))
+  chromosomes[order(chr_index, chromosomes, na.last = TRUE)]
+}
+
 d[, `:=`(
   retained_pct = 100 * filtered_reads / raw_reads,
   mapped_pct_filtered = 100 * primary_mapped_mapq30 / filtered_reads,
@@ -74,10 +81,7 @@ if (nrow(chr)) {
   chr[, pct_all_raw := 100 * reads_mapq30 / raw_reads]
   chr[, pct_chr_mapped := fifelse(chromosome_mapped_mapq30 > 0,
                                   100 * reads_mapq30 / chromosome_mapped_mapq30, NA_real_)]
-  chromosomes <- unique(chr$chromosome)
-  chr_index <- suppressWarnings(as.integer(sub("^chr([0-9]+).*", "\\1", chromosomes)))
-  chromosomes <- chromosomes[order(chr_index, chromosomes, na.last = TRUE)]
-  chr[, chromosome := factor(chromosome, levels = chromosomes)]
+  chr[, chromosome := factor(chromosome, levels = order_chromosomes(unique(chr$chromosome)))]
 }
 fwrite(chr, "QC_per_chromosome.csv")
 
@@ -174,55 +178,110 @@ if (nrow(chr)) {
 }
 
 ################################################################################
-# 3b. Variant/LD-pruning QC (source: VARIANT_QC)
+# 3b. Variant/LD-pruning QC (source: VARIANT_QC tables staged by R_QC_REPORT)
 ################################################################################
 
-plots <- list(p1, p2, p3, p4, p5)
-if (file.exists("QC_variant_chr.csv") && file.exists("QC_variant_samples.csv")) {
-  var_chr <- fread("QC_variant_chr.csv")
-  var_samples <- fread("QC_variant_samples.csv")
-  if (nrow(var_chr)) {
-    var_long <- melt(var_chr, id.vars="chromosome",
-                     measure.vars=c("full_snps", "ld_pruned_snps"),
-                     variable.name="dataset",value.name="snps")
-    var_long[, dataset := factor(dataset,levels=c("full_snps","ld_pruned_snps"),
-                                 labels=c("Full filtered","LD pruned"))]
-    var_long[, hover := sprintf("Chromosome: %s<br>%s: %s SNPs",chromosome,dataset,
-                                 format(snps,big.mark=",",scientific=FALSE,trim=TRUE))]
-    p6 <- ggplot(var_long,aes(chromosome,snps,fill=dataset)) +
-      geom_col(position="dodge") +
-      scale_fill_manual(values=c("Full filtered"="#8FB3CC","LD pruned"="#315B7D")) +
-      labs(title="SNP counts before and after LD pruning",x="Chromosome",y="Number of SNPs",fill=NULL) +
-      theme_qc + theme(axis.text.x=element_text(angle=65,hjust=1))
-    plots[[length(plots)+1L]] <- p6
-  }
-  if (nrow(var_samples)) {
-    sample_long <- melt(var_samples[,.(sample,missing_pct,heterozygous_pct_called)],
-                        id.vars="sample",variable.name="metric",value.name="percentage")
-    sample_long[, metric := factor(metric,levels=c("missing_pct","heterozygous_pct_called"),
-                                   labels=c("Missing genotypes","Heterozygous among called"))]
-    sample_long[, hover := sprintf("Accession: %s<br>%s: %.2f%%",sample,metric,percentage)]
-    p7 <- ggplot(sample_long,aes(metric,percentage)) +
-      geom_violin(fill="#5681A3",alpha=.8,trim=TRUE) +
-      geom_point(aes(text=hover),position=jitter,alpha=.35,size=1.1) +
-      stat_summary(fun=median,geom="point",shape=21,fill="white",size=2.5) +
-      labs(title="Genotype missingness and heterozygosity (full filtered SNPs)",
-           x=NULL,y="Percentage of SNP genotypes") + theme_qc +
-      theme(axis.text.x=element_text(angle=15,hjust=1))
-    plots[[length(plots)+1L]] <- p7
-  }
+# All report sections live in this one ordered, named list. Both the PDF and
+# the HTML are generated from it, and plots are referenced by name (never by
+# numeric position), so a missing or extra plot can never shift another plot
+# under the wrong heading.
+sections <- list(
+  read_counts           = list(heading = "Read counts",                 plot = p1),
+  read_retention        = list(heading = "Read retention and mapping",  plot = p2),
+  fastp_filtering       = list(heading = "fastp filtering results",    plot = p3),
+  sequence_quality      = list(heading = "Sequence quality",          plot = p4),
+  mapping_by_chromosome = list(heading = "Mapping by chromosome",       plot = p5)
+)
+
+# Read a VARIANT_QC table when present and usable; NULL when absent/empty/malformed.
+read_variant_table <- function(file, required_cols) {
+  if (!file.exists(file) || file.size(file) == 0) return(NULL)
+  dt <- tryCatch(fread(file), error = function(e) NULL)
+  if (is.null(dt) || !nrow(dt) || !all(required_cols %in% names(dt))) return(NULL)
+  dt
 }
 
+# Explicit placeholder for a section whose data are absent: the section is
+# reported as unavailable instead of being silently omitted or filled with an
+# unrelated plot.
+placeholder_plot <- function(title, message) {
+  ggplot() +
+    annotate("text", x = 0, y = 0, label = message, size = 4.5) +
+    labs(title = title) +
+    theme_void(base_size = 12) +
+    theme(plot.title = element_text(face = "bold", size = 14))
+}
+
+# SNP counts per chromosome: full filtered VCF vs LD-pruned VCF, exactly as
+# counted by VARIANT_QC (QC_variant_chr.csv: full_snps / ld_pruned_snps).
+snp_section <- list(heading = "SNP counts by chromosome (full and LD-pruned)")
+var_chr <- read_variant_table("QC_variant_chr.csv",
+                              c("chromosome", "full_snps", "ld_pruned_snps"))
+if (!is.null(var_chr)) {
+  var_chr[, chromosome := factor(chromosome, levels = order_chromosomes(unique(chromosome)))]
+  var_long <- melt(var_chr, id.vars = "chromosome",
+                   measure.vars = c("full_snps", "ld_pruned_snps"),
+                   variable.name = "dataset", value.name = "snps")
+  var_long[, dataset := factor(dataset, levels = c("full_snps", "ld_pruned_snps"),
+                               labels = c("Full filtered", "LD pruned"))]
+  var_long[, hover := sprintf("Chromosome: %s<br>%s: %s SNPs", chromosome, dataset,
+                              format(snps, big.mark = ",", scientific = FALSE, trim = TRUE))]
+  snp_section$plot <- ggplot(var_long, aes(chromosome, snps, fill = dataset)) +
+    geom_col(aes(text = hover), position = "dodge") +
+    scale_fill_manual(values = c("Full filtered" = "#8FB3CC", "LD pruned" = "#315B7D")) +
+    labs(title = "SNP counts before and after LD pruning", x = "Chromosome",
+         y = "Number of SNPs", fill = NULL) +
+    theme_qc + theme(axis.text.x = element_text(angle = 65, hjust = 1))
+} else {
+  snp_section$plot <- placeholder_plot(
+    "SNP counts before and after LD pruning",
+    "SNP-count data not available:\nQC_variant_chr.csv (per-chromosome SNP counts from VARIANT_QC) is missing or empty for this run.")
+}
+
+# Per-sample genotype missingness / heterozygosity on the full filtered SNPs
+# (QC_variant_samples.csv from VARIANT_QC).
+geno_section <- list(heading = "Genotype missingness and heterozygosity")
+var_samples <- read_variant_table("QC_variant_samples.csv",
+                                  c("sample", "missing_pct", "heterozygous_pct_called"))
+if (!is.null(var_samples)) {
+  sample_long <- melt(var_samples[, .(sample, missing_pct, heterozygous_pct_called)],
+                      id.vars = "sample", variable.name = "metric", value.name = "percentage")
+  sample_long[, metric := factor(metric, levels = c("missing_pct", "heterozygous_pct_called"),
+                                 labels = c("Missing genotypes", "Heterozygous among called"))]
+  sample_long[, hover := sprintf("Accession: %s<br>%s: %.2f%%", sample, metric, percentage)]
+  geno_section$plot <- ggplot(sample_long, aes(metric, percentage)) +
+    geom_violin(fill = "#5681A3", alpha = .8, trim = TRUE) +
+    geom_point(aes(text = hover), position = jitter, alpha = .35, size = 1.1) +
+    stat_summary(fun = median, geom = "point", shape = 21, fill = "white", size = 2.5) +
+    labs(title = "Genotype missingness and heterozygosity (full filtered SNPs)",
+         x = NULL, y = "Percentage of SNP genotypes") +
+    theme_qc + theme(axis.text.x = element_text(angle = 15, hjust = 1))
+} else {
+  geno_section$plot <- placeholder_plot(
+    "Genotype missingness and heterozygosity (full filtered SNPs)",
+    "Genotype QC data not available:\nQC_variant_samples.csv (per-sample genotype counts from VARIANT_QC) is missing or empty for this run.")
+}
+
+sections$snp_counts <- snp_section
+sections$genotype_missingness <- geno_section
+
+################################################################################
+# 3c. PDF report: one page per section, in section order
+################################################################################
+
 pdf("QC_summary.pdf", width = 11, height = 7.5, onefile = TRUE)
-for (p in plots) print(p)
+for (nm in names(sections)) print(sections[[nm]]$plot)
 dev.off()
 
 ################################################################################
 # 4. Interactive self-contained HTML (hover or click a dot)
 ################################################################################
 
+# Named plot list; the generated Rmd below references each plot by name.
+plots <- setNames(lapply(sections, function(s) s$plot), names(sections))
 saveRDS(plots, ".qc_plots.rds")
-rmd <- r"---(---
+
+rmd_head <- r"---(---
 title: "Illumina QC summary"
 output:
   html_document:
@@ -259,50 +318,17 @@ interactive_plot <- function(g) {
 ```
 
 Hover over a dot to see the accession and statistic. Click a dot to retain its details underneath the plot.
-
-## Read counts
-
-```{r, echo=FALSE, warning=FALSE, message=FALSE}
-interactive_plot(plots[[1]])
-```
-
-## Read retention and mapping
-
-```{r, echo=FALSE, warning=FALSE, message=FALSE}
-interactive_plot(plots[[2]])
-```
-
-## fastp filtering results
-
-```{r, echo=FALSE, warning=FALSE, message=FALSE}
-interactive_plot(plots[[3]])
-```
-
-## Sequence quality
-
-```{r, echo=FALSE, warning=FALSE, message=FALSE}
-interactive_plot(plots[[4]])
-```
-
-## Mapping by chromosome
-
-```{r, echo=FALSE, warning=FALSE, message=FALSE}
-interactive_plot(plots[[5]])
-```
-
-## SNP counts by chromosome (full and LD-pruned)
-
-```{r, echo=FALSE, warning=FALSE, message=FALSE}
-if (length(plots) >= 6) interactive_plot(plots[[6]])
-```
-
-## Genotype missingness and heterozygosity
-
-```{r, echo=FALSE, warning=FALSE, message=FALSE}
-if (length(plots) >= 7) interactive_plot(plots[[7]])
-```
 )---"
-writeLines(rmd, ".qc_summary.Rmd")
+
+# One heading + one named-plot chunk per section, generated from the same
+# ordered `sections` list used for the PDF, so HTML and PDF always agree and
+# every heading immediately precedes its own plot.
+section_md <- vapply(names(sections), function(nm) {
+  sprintf("\n## %s\n\n```{r, echo=FALSE, warning=FALSE, message=FALSE}\ninteractive_plot(plots$%s)\n```\n",
+          sections[[nm]]$heading, nm)
+}, character(1))
+
+writeLines(c(rmd_head, section_md), ".qc_summary.Rmd")
 rmarkdown::render(".qc_summary.Rmd", output_file = "QC_summary.html",
                   output_dir = getwd(), knit_root_dir = getwd(), quiet = TRUE)
 unlink(c(".qc_plots.rds", ".qc_summary.Rmd"))

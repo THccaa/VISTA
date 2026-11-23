@@ -755,7 +755,11 @@ workflow {
     if (run_reads) {
         // A harmless marker file fulfils the QC process's path input when
         // variant calling is disabled; the R report then produces read/mapping QC only.
-        def variant_qc_inputs_ch = has_vcf ? VARIANT_QC.out.tables : channel.value(file("${projectDir}/scripts/no_variants.txt"))
+        // Collect the VARIANT_QC tables so one R_QC_REPORT execution stages every
+        // QC_variant_*.csv at once (an uncollected queue channel would run the
+        // process once per file, each time staging only one of the tables).
+        def variant_qc_inputs_ch = (has_vcf ? VARIANT_QC.out.tables
+                                            : channel.value(file("${projectDir}/scripts/no_variants.txt"))).collect()
         R_QC_REPORT(fastp_json_ch.collect(), map_qc_files_ch.collect(), variant_qc_inputs_ch,
             channel.value(file("${projectDir}/scripts/qc_report.R")))
     }
