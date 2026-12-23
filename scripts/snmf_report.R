@@ -124,7 +124,6 @@ main <- function(a) {
             legend.position = "top") +
       guides(fill = guide_legend(nrow = ceiling(k / 8), byrow = TRUE)) +
       labs(title = sprintf("sNMF K=%d (selected run %d, alpha=%g)", k, d$run, alpha),
-           subtitle = "Ordered by dominant cluster, decreasing membership, then sample ID",
            x = "Sample", y = "Ancestry proportion", fill = "Cluster"))
   }
   print(ggplot(ce, aes(K, cross_entropy)) +
@@ -133,7 +132,6 @@ main <- function(a) {
     geom_point(data = best, shape = 21, size = 3, fill = "#C49A5A") +
     scale_x_continuous(breaks = ks) + theme_bw(base_size = 11) +
     labs(title = sprintf("sNMF cross-entropy (selected K=%d, run=%d)", best$K, best$run),
-         subtitle = "Minimum masked-genotype cross-entropy; ties: smaller K, then run",
          x = "K", y = "Cross-entropy"))
 }
 

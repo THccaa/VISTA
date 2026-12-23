@@ -3,7 +3,7 @@
 # are defined in src/FileDeal.h::OUTStatFile in the upstream project:
 # https://github.com/BGI-shenzhen/PopLDdecay/blob/master/src/FileDeal.h
 # Dist is in bp; Sum_r^2 / NumberPairs is the supported pair-weighted mean.
-suppressPackageStartupMessages({library(data.table); library(ggplot2)})
+suppressPackageStartupMessages({library(data.table)})
 setDTthreads(1L)
 a <- commandArgs(TRUE)
 if (length(a) != 1L) stop("Usage: ld_decay_report.R LDdecay.stat.gz")
@@ -56,18 +56,6 @@ setorder(x, distance_bp)
 setcolorder(x, c("distance_bp", "distance_kb", "mean_r2", "mean_r2_reported",
                  "sum_r2", "number_pairs", "mean_dprime_reported", "sum_dprime"))
 fwrite(x, "LDdecay_summary.csv", na = "NA")
-
-p <- ggplot(x, aes(distance_kb, mean_r2)) +
-  geom_line(colour = "#6E8F82", linewidth = 0.6, na.rm = TRUE) +
-  geom_point(colour = "#6E8F82", size = 0.6, alpha = 0.6, na.rm = TRUE) +
-  coord_cartesian(ylim = c(0, 1)) +
-  theme_bw(base_size = 11) +
-  theme(panel.grid.minor = element_blank(), panel.grid.major.x = element_blank()) +
-  labs(title = "Linkage disequilibrium decay",
-       subtitle = "Pair-weighted means at observed SNP separations; line connects observed estimates",
-       x = "Distance between SNPs (kb)", y = expression("Mean " * r^2),
-       caption = "Retained within-chromosome SNP pairs pooled across chromosomes; no decay model fitted.")
 if (!any(is.finite(x$mean_r2)))
-  p <- p + annotate("text", x = 0, y = 0.5, label = "No valid SNP pairs after LD filtering")
-ggsave("LDdecay_plot.pdf", p, width = 9, height = 6)
-message("Wrote LD decay PDF and ", nrow(x), " observed distance bins; no imputed bins or fitted model")
+  warning("No valid SNP pairs after LD filtering")
+message("Wrote LDdecay_summary.csv with ", nrow(x), " observed distance bins; no imputed bins or fitted model")

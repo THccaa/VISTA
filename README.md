@@ -175,7 +175,7 @@ Resources and container images are defined together per process; the
 | `tree` | LD-pruned VCF | IQ-TREE2 SNP tree (`GTR+ASC`), ultrafast bootstrap; annotated PDFs (`TREE_REPORT`) |
 | `pi,fst,dxy,het` | Full filtered VCF + BAM-derived callable sites | clam; selecting any one requests the combined clam calculation |
 | `fis` | Full filtered VCF + populations | Within-population heterozygosity/inbreeding statistics |
-| `ld_decay` | Full filtered VCF | PopLDdecay; distance/pair-count table and PDF (`LD_DECAY_REPORT`) |
+| `ld_decay` | Full filtered VCF | PopLDdecay; distance/pair-count table (`LD_DECAY_REPORT`) |
 | `tajima` | Full filtered VCF | Windowed Tajima's D (VCFtools; caveat below) |
 | `impute` | Full filtered or LD-pruned VCF | LEA/sNMF imputation; LFMM genotype matrix, not an imputed VCF |
 
@@ -239,9 +239,9 @@ limited precision ([PLINK documentation](https://www.cog-genomics.org/plink/2.0/
 `tree_population.pdf`, optional `tree_snmf.pdf` and
 `tree_tip_annotations.csv`, alongside the IQ-TREE outputs. Trees are shown
 without assigning an ancestral root. `population_genomics/ld_decay/` contains
-`LDdecay.stat.gz`, `LDdecay_summary.csv` and `LDdecay_plot.pdf`. LD distances
-are in bp in the table and kb on the plot; mean r² is reconstructed from
-each distance bin's summed r² and pair count, retaining the reported values.
+`LDdecay.stat.gz` and `LDdecay_summary.csv`. LD distances are in bp in the
+table; mean r² is reconstructed from each distance bin's summed r² and pair
+count, retaining the reported values.
 
 LEA input preparation streams the LD-pruned VCF for sNMF and pruned imputation,
 or the full filtered VCF for full imputation, using `bcftools query` and AWK.

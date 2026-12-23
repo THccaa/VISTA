@@ -146,6 +146,9 @@ summary_panel <- function(x, column, title, y_label, colour_individuals = FALSE)
   d[, value := get(column)]
   invalid <- sum(!is.finite(d$value))
   d <- d[is.finite(value)]
+  if (invalid)
+    warning(sprintf("%d %s with no callable denominator omitted from '%s'",
+                    invalid, if (colour_individuals) "individuals" else "populations", title))
   p <- ggplot(d, aes(x = "", y = value))
   if (nrow(d) >= 3L && uniqueN(d$value) > 1L)
     p <- p + geom_violin(fill = "#EBE7E1", colour = "#AAA49C", width = 0.7, trim = TRUE)
@@ -159,10 +162,7 @@ summary_panel <- function(x, column, title, y_label, colour_individuals = FALSE)
     p <- p + geom_point(position = position_jitter(width = 0.12, height = 0, seed = 42),
                         colour = "#687C72", size = 2.1)
   }
-  subtitle <- paste0("One point per ", if (colour_individuals) "individual" else "population",
-                     "; totals weighted by ", if (column == "mean_pi") "pairwise comparisons" else "callable sites")
-  if (invalid) subtitle <- paste0(subtitle, "; ", invalid, " with no callable denominator omitted")
-  p + plot_theme + labs(title = title, subtitle = subtitle, x = NULL, y = y_label) +
+  p + plot_theme + labs(title = title, x = NULL, y = y_label) +
     theme(axis.text.x = element_blank(), axis.ticks.x = element_blank())
 }
 pi_panel <- summary_panel(summary_data[level == "population"], "mean_pi",
@@ -175,8 +175,6 @@ if (individual_het) {
   het_panel <- summary_panel(summary_data[level == "population"], "mean_heterozygosity",
                              "Heterozygosity: population estimates", "Heterozygous sites / callable sample-site")
 }
-if (all_zero_het) het_panel <- het_panel +
-  labs(caption = "All reported heterozygous-site counts are zero;\nverify source VCF and clam mode.")
 draw_panels <- function(upper, lower, filename, width, height) {
   # Align plot regions with base grid; no extra container packages required.
   pdf(filename, width = width, height = height, onefile = TRUE)
@@ -249,7 +247,7 @@ chromosomes <- chromosomes[order(natural_key(chrom))]
 chromosomes[, offset := NA_real_]
 chromosomes[included_main == TRUE, offset := c(0, head(cumsum(chromosome_length), -1L))]
 if (!any(chromosomes$included_main))
-  warning("No chromosomes match clam_chromosome_regex; genomic PDF will explain this; CSV retains all windows")
+  warning("No chromosomes match clam_chromosome_regex; CSV retains all windows")
 
 genome_data <- rbindlist(list(original, pooled), use.names = TRUE, fill = TRUE)
 genome_data <- merge(genome_data, chromosomes[, .(chrom, chromosome_length, included_main, length_source, offset)],
@@ -291,7 +289,7 @@ fwrite(genome_data, "clam_genomewide_pi_het.csv", na = "NA")
 chrom_plot <- chromosomes[included_main == TRUE]
 genome_panel <- function(stat, title, ylabel) {
   if (!nrow(chrom_plot)) return(ggplot() + theme_void() +
-    annotate("text", x = 0, y = 0, label = "No chromosome IDs match clam_chromosome_regex.\nOriginal windows remain in the CSV.") +
+    annotate("text", x = 0, y = 0, label = "No chromosome IDs match clam_chromosome_regex.") +
     labs(title = title))
   raw <- genome_data[row_type == "original" & included_main == TRUE & statistic == stat &
                        denominator > 0 & is.finite(value)]
@@ -307,13 +305,11 @@ genome_panel <- function(stat, title, ylabel) {
                        expand = expansion(mult = c(0, 0))) +
     plot_theme + theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5),
                        panel.grid.major.y = element_line(colour = "#ECEAE6")) +
-    labs(title = title, subtitle = sprintf("Background: original estimates; line: pooled rolling totals of up to %d windows", smooth_windows),
+    labs(title = title,
          x = "Chromosomes (cumulative genomic position; spacing in bp)", y = ylabel)
 }
 gp <- genome_panel("pi", "Genome-wide nucleotide diversity", expression("Within-population " * pi * " (differences / comparison)"))
 gh <- genome_panel("heterozygosity", "Genome-wide heterozygosity", "Heterozygous sites / callable sample-site")
-if (all_zero_het) gh <- gh +
-  labs(caption = "All reported heterozygous-site counts are zero;\nverify source VCF and clam mode.")
 draw_panels(gp, gh, "clam_genomewide_pi_het.pdf", max(11, nrow(chrom_plot) * 0.45), 8)
 message("Wrote clam summary and genome-wide PDFs/CSVs; all original windows retained. ",
         "pi pools within-population comparisons only (not total-population diversity).")

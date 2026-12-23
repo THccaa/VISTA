@@ -358,6 +358,9 @@ process VARIANT_QC {
     path qc_script
 
     output:
+    // Explicit (non-optional) output: the process fails if QC_variant_chr.csv
+    // is absent or empty, instead of being hidden by the glob below.
+    path('QC_variant_chr.csv'), emit: chr_counts
     path('QC_variant_*.csv'), emit: tables
 
     script:
@@ -761,7 +764,6 @@ process LD_DECAY_REPORT {
     path statistics
     path script_file
     output:
-    path('LDdecay_plot.pdf'), emit: plot
     path('LDdecay_summary.csv'), emit: table
     script:
     """

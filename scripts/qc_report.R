@@ -3,6 +3,7 @@ suppressPackageStartupMessages({
   library(data.table)
   library(ggplot2)
   library(jsonlite)
+  library(plotly)
 })
 
 ################################################################################
@@ -105,7 +106,7 @@ p1 <- ggplot(reads, aes(stage, reads / 1e6, fill = stage)) +
   geom_point(aes(text = hover), position = jitter, alpha = 0.35, size = 1.3) +
   stat_summary(fun = median, geom = "point", shape = 21, fill = "white", size = 2.5) +
   scale_fill_manual(values = c("#8FB3CC", "#5681A3", "#315B7D")) +
-  labs(title = "Read counts", subtitle = paste(nrow(d), "accessions"), x = NULL,
+  labs(title = "Read counts", x = NULL,
        y = "Reads (millions)") + theme_qc + theme(legend.position = "none")
 
 rates <- melt(d[, .(sample, retained_pct, mapped_pct_filtered, mapped_pct_raw, chromosome_pct_raw)],
@@ -169,7 +170,6 @@ if (nrow(chr)) {
     geom_point(aes(text = hover), position = jitter, alpha = 0.3, size = 1.1) +
     stat_summary(fun = median, geom = "point", shape = 21, fill = "white", size = 2) +
     labs(title = "Chromosome-specific mapping",
-         subtitle = "All chromosomes treated equally; contigs excluded",
          x = "Chromosome", y = "Chromosome-mapped reads (%)") +
     theme_qc + theme(axis.text.x = element_text(angle = 60, hjust = 1))
 } else {
@@ -238,24 +238,96 @@ if (!is.null(var_chr)) {
     "SNP-count data not available:\nQC_variant_chr.csv (per-chromosome SNP counts from VARIANT_QC) is missing or empty for this run.")
 }
 
+# Native Plotly version of the genotype QC plot with an explicit secondary
+# y-axis (ggplotly does not reliably convert a ggplot2 sec_axis). `dt` is the
+# long table carrying both the original percentages and the scaled plotting
+# values; hover text uses the original percentages.
+genotype_plotly <- function(dt, scale_factor, col_missing, col_het) {
+  set.seed(42)
+  dt[, xcen := as.numeric(metric)]
+  dt[, xpos := xcen + runif(.N, -0.10, 0.10)]
+  ymax <- max(dt$percentage_plot, na.rm = TRUE)
+  if (!is.finite(ymax) || ymax <= 0) ymax <- 1
+  ymax <- ymax * 1.05
+  med <- dt[, .(y = median(percentage_plot, na.rm = TRUE)), by = metric]
+  p <- plotly::plot_ly(height = 600)
+  for (m in levels(dt$metric)) {
+    d <- dt[metric == m]
+    col <- if (m == "Missing genotypes") col_missing else col_het
+    ax <- if (m == "Missing genotypes") "y" else "y2"
+    p <- plotly::add_trace(p, type = "violin", data = d, x = ~xcen, y = ~percentage_plot, name = m,
+                           fillcolor = col, line = list(color = col), opacity = .8,
+                           points = FALSE, spanmode = "hard",
+                           box = list(visible = FALSE), meanline = list(visible = FALSE),
+                           hoverinfo = "skip", showlegend = FALSE, legendgroup = m, yaxis = ax)
+    p <- plotly::add_markers(p, data = d, x = ~xpos, y = ~percentage_plot, text = ~hover,
+                             hoverinfo = "text",
+                             marker = list(color = "#333333", opacity = .35, size = 6),
+                             showlegend = FALSE, legendgroup = m, yaxis = ax)
+    p <- plotly::add_markers(p, data = med[metric == m], x = ~as.numeric(metric), y = ~y,
+                             marker = list(symbol = "circle", size = 10, color = "white",
+                                           line = list(color = "#333333", width = 1)),
+                             hoverinfo = "skip", showlegend = FALSE, legendgroup = m, yaxis = ax)
+  }
+  plotly::layout(p,
+                 xaxis = list(title = "", range = c(0.4, 2.6), tickvals = c(1, 2),
+                              ticktext = c("Missing genotypes", "Heterozygous among called")),
+                 yaxis = list(title = list(text = "Missing genotypes (%)",
+                                          font = list(color = col_missing)),
+                              tickfont = list(color = col_missing), range = c(0, ymax)),
+                 yaxis2 = list(title = list(text = "Heterozygous among called (%)",
+                                           font = list(color = col_het)),
+                               tickfont = list(color = col_het), range = c(0, ymax / scale_factor),
+                               overlaying = "y", side = "right"),
+                 margin = list(r = 70, t = 50))
+}
+
 # Per-sample genotype missingness / heterozygosity on the full filtered SNPs
-# (QC_variant_samples.csv from VARIANT_QC).
+# (QC_variant_samples.csv from VARIANT_QC). Missingness is usually much higher
+# than heterozygosity, so each metric gets its own y-axis: heterozygosity is
+# scaled by a dynamic factor for plotting only, while the underlying data,
+# hover text and exported tables keep the original percentages.
 geno_section <- list(heading = "Genotype missingness and heterozygosity")
 var_samples <- read_variant_table("QC_variant_samples.csv",
                                   c("sample", "missing_pct", "heterozygous_pct_called"))
 if (!is.null(var_samples)) {
+  col_missing <- "#0072B2"  # Okabe-Ito blue
+  col_het <- "#E69F00"      # Okabe-Ito orange
+  max_missing <- max(var_samples$missing_pct, na.rm = TRUE)
+  max_het <- max(var_samples$heterozygous_pct_called, na.rm = TRUE)
+  if (!is.finite(max_missing)) max_missing <- 0
+  if (!is.finite(max_het)) max_het <- 0
+  # Scaling factor from the observed maxima; 1 when either maximum is zero,
+  # so the axes never divide by zero.
+  scale_factor <- if (max_missing > 0 && max_het > 0) max_missing / max_het else 1
   sample_long <- melt(var_samples[, .(sample, missing_pct, heterozygous_pct_called)],
                       id.vars = "sample", variable.name = "metric", value.name = "percentage")
   sample_long[, metric := factor(metric, levels = c("missing_pct", "heterozygous_pct_called"),
                                  labels = c("Missing genotypes", "Heterozygous among called"))]
+  sample_long[, percentage_plot := fifelse(as.character(metric) == "Heterozygous among called",
+                                           percentage * scale_factor, percentage)]
   sample_long[, hover := sprintf("Accession: %s<br>%s: %.2f%%", sample, metric, percentage)]
-  geno_section$plot <- ggplot(sample_long, aes(metric, percentage)) +
-    geom_violin(fill = "#5681A3", alpha = .8, trim = TRUE) +
+  # PDF: ggplot2 secondary axis; heterozygosity is plotted scaled and the
+  # right axis applies the inverse transformation back to original values.
+  geno_section$plot <- ggplot(sample_long, aes(metric, percentage_plot, fill = metric)) +
+    geom_violin(alpha = .8, trim = TRUE) +
     geom_point(aes(text = hover), position = jitter, alpha = .35, size = 1.1) +
     stat_summary(fun = median, geom = "point", shape = 21, fill = "white", size = 2.5) +
+    scale_fill_manual(values = c("Missing genotypes" = col_missing,
+                                 "Heterozygous among called" = col_het)) +
+    ggplot2::scale_y_continuous(limits = c(0, NA),
+                                sec.axis = sec_axis(~ . / scale_factor,
+                                                    name = "Heterozygous among called (%)")) +
     labs(title = "Genotype missingness and heterozygosity (full filtered SNPs)",
-         x = NULL, y = "Percentage of SNP genotypes") +
-    theme_qc + theme(axis.text.x = element_text(angle = 15, hjust = 1))
+         x = NULL, y = "Missing genotypes (%)") +
+    theme_qc + theme(legend.position = "none",
+                     axis.text.x = element_text(angle = 15, hjust = 1),
+                     axis.title.y.left = element_text(color = col_missing),
+                     axis.title.y.right = element_text(color = col_het),
+                     axis.text.y.left = element_text(color = col_missing),
+                     axis.text.y.right = element_text(color = col_het))
+  # HTML: native Plotly figure with an explicit secondary y-axis.
+  geno_section$html_plot <- genotype_plotly(sample_long, scale_factor, col_missing, col_het)
 } else {
   geno_section$plot <- placeholder_plot(
     "Genotype missingness and heterozygosity (full filtered SNPs)",
@@ -278,7 +350,10 @@ dev.off()
 ################################################################################
 
 # Named plot list; the generated Rmd below references each plot by name.
-plots <- setNames(lapply(sections, function(s) s$plot), names(sections))
+# A section may provide html_plot (a native Plotly widget) for the HTML,
+# while s$plot (ggplot) remains the PDF version.
+plots <- setNames(lapply(sections, function(s) if (is.null(s$html_plot)) s$plot else s$html_plot),
+                  names(sections))
 saveRDS(plots, ".qc_plots.rds")
 
 rmd_head <- r"---(---
@@ -295,7 +370,7 @@ library(plotly)
 library(htmlwidgets)
 plots <- readRDS(".qc_plots.rds")
 interactive_plot <- function(g) {
-  w <- plotly::ggplotly(g, tooltip = "text", height = 600)
+  w <- if (inherits(g, "ggplot")) plotly::ggplotly(g, tooltip = "text", height = 600) else g
   htmlwidgets::onRender(w, '
     function(el, x) {
       el.on("plotly_click", function(e) {

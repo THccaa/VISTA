@@ -43,12 +43,8 @@ main <- function(a) {
     sprintf("PCoA%d (%.1f%% of %svariance)", j, 100 * fraction,
             if (eigenvalues$correction_applied[1L] == "lingoes") "Lingoes-corrected " else "")
   }
-  note <- if (eigenvalues$correction_applied[1L] == "lingoes")
-    "Lingoes-corrected coordinates and eigenvalues." else "GENPOFAD distances are Euclidean; no correction was needed."
-  if (positive_axes < 2L)
-    note <- paste0(note, "\nUnavailable display axes are zero; the native calculated axes are retained in the CSV.")
   vista_ordination_report(x, eigenvalues, ids, a[4], a[5], "PCoA",
-                          c("display_PCoA1", "display_PCoA2"), c(axis_label(1L), axis_label(2L)), note)
+                          c("display_PCoA1", "display_PCoA2"), c(axis_label(1L), axis_label(2L)))
 }
 
 main(commandArgs(TRUE))

@@ -41,10 +41,8 @@ main <- function(a) {
             display_axis2_status = if (usable[2L]) "PC2" else "no_second_positive_axis")]
   axis_labels <- c(if (usable[1L]) sprintf("PC1 (eigenvalue %.5g)", v[1L]) else "No positive PCA axis (displayed at zero)",
                    if (usable[2L]) sprintf("PC2 (eigenvalue %.5g)", v[2L]) else "No second positive PCA axis (displayed at zero)")
-  note <- "Eigenvalues shown; percentages of total variance are unavailable from the retained top PCs."
-  if (!all(usable)) note <- paste0(note, "\nUnavailable display axes are zero; native eigenvectors are retained in the CSV.")
   vista_ordination_report(x, eigenvalues, ids, a[4], a[5], "PCA",
-                          c("display_PC1", "display_PC2"), axis_labels, note)
+                          c("display_PC1", "display_PC2"), axis_labels)
 }
 
 main(commandArgs(TRUE))

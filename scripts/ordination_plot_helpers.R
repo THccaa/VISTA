@@ -3,7 +3,7 @@
 # are written to separately declared reporting outputs.
 vista_ordination_report <- function(scores, eigenvalues, samples, metadata_file,
                                     assignment_file, prefix, axis_columns,
-                                    axis_labels, subtitle = "") {
+                                    axis_labels) {
   vista_validate_sample_ids(samples, paste0(prefix, " sample order"))
   vista_validate_sample_ids(scores$sample, paste0(prefix, " coordinates"))
   if (!setequal(scores$sample, samples))
@@ -71,7 +71,7 @@ vista_ordination_report <- function(scores, eigenvalues, samples, metadata_file,
     p <- p + (if (two_dimensional) ggplot2::coord_equal() else ggplot2::coord_cartesian()) +
       ggplot2::theme_bw(base_size = 11) +
       ggplot2::theme(legend.position = "top", panel.grid.minor = ggplot2::element_blank()) +
-      ggplot2::labs(title = title, subtitle = subtitle, x = axis_labels[1L], y = axis_labels[2L])
+      ggplot2::labs(title = title, x = axis_labels[1L], y = axis_labels[2L])
     if (!x_varies) p <- p + ggplot2::scale_x_continuous(breaks = 0)
     if (!y_varies) p <- p + ggplot2::scale_y_continuous(breaks = 0)
     filename <- paste0(prefix, "_", mode)
@@ -96,7 +96,7 @@ vista_ordination_report <- function(scores, eigenvalues, samples, metadata_file,
     if (!y_varies) y_options <- c(y_options, list(tickvals = 0))
     widget <- plotly::layout(widget, title = list(text = escape(title)),
                              xaxis = x_options, yaxis = y_options,
-                             legend = list(orientation = "h", x = 0, y = 1.12), margin = list(t = 95))
+                             legend = list(orientation = "h", x = 0, y = 1.12), margin = list(t = 60))
     htmlwidgets::saveWidget(widget, paste0(filename, ".html"), selfcontained = TRUE)
   }
   for (suffix in c("pdf", "html")) {

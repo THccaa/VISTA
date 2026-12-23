@@ -37,7 +37,7 @@ draw_tree <- function(filename, groups = NULL, colours = NULL, legend_title = NU
   tree_size <- max(9, min(40, 5 + sqrt(n) / 1.5 + max(nchar(tree$tip.label)) * 0.04))
   levels <- if (is.null(groups)) character() else names(colours)[names(colours) %in% groups]
   legend_rows <- if (length(levels)) ceiling(length(levels) / 6L) else 0L
-  header_height <- 0.8
+  header_height <- 0.5
   legend_height <- if (legend_rows) 0.35 + legend_rows * 0.3 else 0
   pdf(filename, width = tree_size, height = tree_size + header_height + legend_height, onefile = TRUE)
   on.exit(dev.off(), add = TRUE)
@@ -45,12 +45,7 @@ draw_tree <- function(filename, groups = NULL, colours = NULL, legend_title = NU
   layout(matrix(seq_along(heights), ncol = 1L), heights = heights)
   par(mar = c(0, 0, 0, 0))
   plot.new()
-  text(0.5, 0.72, "IQ-TREE maximum-likelihood SNP tree", font = 2, cex = 1.05)
-  subtitle <- if (has_lengths) "Unrooted display; branch lengths in substitutions per site" else
-    "Unrooted topology-only display; branch lengths unavailable"
-  if (!is.null(tree$node.label) && any(!is.na(tree$node.label) & nzchar(tree$node.label)))
-    subtitle <- paste0(subtitle, "; internal labels retain IQ-TREE support")
-  text(0.5, 0.32, subtitle, cex = 0.75)
+  text(0.5, 0.5, "IQ-TREE maximum-likelihood SNP tree", font = 2, cex = 1.05)
   if (legend_rows) {
     plot.new()
     labels <- if (identical(legend_title, "sNMF cluster"))
